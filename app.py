@@ -148,7 +148,7 @@ PROFILES = {
     "Full Live Feed": (set(MIXER_CATEGORIES), "Last 24h", (0, 1440)),
 }
 
-st.set_page_config(page_title="Lean Feed", page_icon="📰", layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title="Bassline", page_icon="📰", layout="wide", initial_sidebar_state="auto")
 
 st.markdown(
     """
@@ -1066,7 +1066,7 @@ with st.sidebar:
         for hebrew, english, explanation in RULES.values():
             st.html(f'<p><strong>{isolated(hebrew)} · {html.escape(english)}</strong><br>{html.escape(explanation)}</p>')
 
-st.html(f'<h1 class="hero-title">{html.escape("Lean Feed" if view == "Unified Feed" else view)}</h1>')
+st.html(f'<h1 class="hero-title">{html.escape("Bassline" if view == "Unified Feed" else view)}</h1>')
 if not radar_enabled:
     radar_filter = "all"
 mix_summary = st.sidebar.empty()

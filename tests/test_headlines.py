@@ -1,4 +1,4 @@
-from headlines import generate_factual_headline, needs_lead
+from headlines import extract_lead, generate_factual_headline, needs_lead
 
 
 def test_vague_summary_yields_to_named_actor_action_and_count():
@@ -92,3 +92,67 @@ def test_standalone_excerpt_cannot_drop_concrete_facts_in_a_nominal_title():
     title = "A $2.4 million apartment inheritance and a WhatsApp dispute"
     summary = "The siblings filed a petition in court after discussing their father's will."
     assert generate_factual_headline(title, summary) == title
+
+
+def test_latest_case_preserves_the_apartment_and_explains_the_whatsapp_ruling():
+    title = "ירשה דירה ב-2.4 מיליון שקל - והודעת וואטסאפ אחת ביטלה הכול"
+    summary = "אישה כתבה לאחיה בקבוצת הוואטסאפ המשותפת להם, במהלך דיונים על חלוקת הירושה."
+    conclusion = "בפסק הדין נקבע כי העיזבון יחולק בהתאם להסכמות שתועדו בין האחים."
+    assert generate_factual_headline(title, summary, (conclusion,)) == (
+        "אישה ירשה דירה ב-2.4 מיליון שקל. בית המשפט קבע שהעיזבון יחולק לפי הסכמות האחים בוואטסאפ"
+    )
+    shares = "במסגרת השיחות התגבשה חלוקה שלפיה הבת תקבל 40% מהרכוש, ואילו כל אחד משני אחיה יקבל 30%."
+    costs = "בנוסף, חויבה הבת לשלם לאחיה הוצאות משפט בסך 50 אלף שקל בתוך 30 יום."
+    complete = generate_factual_headline(title, summary, (shares, conclusion, costs))
+    assert ": 40% לה ו-30% לכל אח. היא חויבה ב-50 אלף שקל הוצאות משפט" in complete
+
+
+def test_unrelated_cached_recommendation_does_not_override_rss_topic():
+    title = "אשדוד ואשקלון התייקרו - ומה עם גוש דן? כך השתנו מחירי החניה"
+    summary = "בעשר הערים המובילות בחניה בכחול-לבן נרשמה ירידה של 6% לעומת 2025."
+    unrelated = '״המוגבלות היא רק במחשבה״: כך תמיר דודי חזר לגלוש ועלה לפודיום.'
+    headline = generate_factual_headline(title, summary, (unrelated,))
+    assert "6%" in headline and "חניה" in headline
+    assert "דודי" not in headline
+
+
+def test_question_fragment_without_punctuation_is_not_a_headline():
+    assert generate_factual_headline("מה ראה בעלה כשיצא למרפסת ואיזו עצה קיבל בטלפון") == ""
+
+
+def test_amount_with_wrong_currency_cannot_replace_the_headline():
+    title = "The court awarded the driver 20,000 shekels after the dispute"
+    summary = "The court awarded the driver $20,000 after the dispute in Haifa."
+    assert generate_factual_headline(title, summary) == title
+
+
+def test_related_actions_with_same_actor_share_one_grammatical_sentence():
+    title = "Police seized weapons in Anata"
+    summary = "Police seized 12 weapons in Anata. Police arrested two suspects in the weapons raid in Anata."
+    assert generate_factual_headline(title, summary) == (
+        "Police seized 12 weapons in Anata and arrested two suspects in the weapons raid in Anata"
+    )
+
+
+def test_long_aside_is_removed_without_dropping_main_result():
+    title = "Shilo Adler tapped for Home Front Command advancement"
+    summary = (
+        "Reserve Col. Shilo Adler, who has held several senior public service roles, "
+        "was selected to lead the Home Front Command's Ya'ara Division."
+    )
+    assert generate_factual_headline(title, summary) == (
+        "Reserve Col. Shilo Adler was selected to lead the Home Front Command's Ya'ara Division"
+    )
+
+
+def test_extracts_article_outcome_and_ignores_recommendation_articles():
+    paragraphs = "".join(f"<p>The court heard evidence from witness number {i} at the hearing.</p>" for i in range(1, 9))
+    result = "The court ordered the agency to repay 12 million shekels by June."
+    page = (
+        f"<main><article>{paragraphs}<p>{result}</p>"
+        "<article><p>An unrelated recommendation headline about surfing.</p></article>"
+        "</article></main>"
+    )
+    lead = extract_lead(page)
+    assert len(lead) == 6 and result in lead
+    assert not any("surfing" in paragraph for paragraph in lead)

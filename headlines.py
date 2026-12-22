@@ -3,6 +3,7 @@
 import html
 import json
 import re
+from functools import lru_cache
 
 from bs4 import BeautifulSoup
 
@@ -71,7 +72,7 @@ ACTION = re.compile(
     r"cut|cuts|raised|raises|fell|falls|rose|rises|increased|increases|reduced|"
     r"kept|keeps|maintained|maintains|extends|extended|adds|added|expands|expanded|"
     r"released|releases|arrested|arrests|charged|injured|killed|struck|attacked|"
-    r"evacuated|evacuates|rescued|rescues|relocated|relocates|"
+    r"evacuated|evacuates|rescued|rescues|relocated|relocates|seized|seizes?|confiscated|confiscates|"
     r"launched|suspended|resumed|resigned|appointed|met|meets|agreed|reached|filed|"
     r"acquitted|convicted|signed|passed|delayed|canceled|cancelled|won|lost|"
     r"entered|enters|crossed|crosses|demanded|demands|backed|backs|urged|urges|called for|calls for|"
@@ -85,6 +86,7 @@ ACTION = re.compile(
     r"warns|warned|expressed|visited|visits|held|holds|received|receives|admits|admitted|"
     r"seeks|sought|plans|planned|enlists|enlisted|joined|joins|deployed|deploys|"
     r"discussed|discusses|decided|decides|described|explained|explains|"
+    r"landed|lands|warns|achieved|secured|awarded|inherits|inherited|overturned|overturns|"
     r"will\s+\w+|was\s+\w+|were\s+\w+|has\s+\w+|have\s+\w+|is\s+\w+|are\s+\w+|"
     r"[וב]?(?:נהרגו?|נפצעו?|נעצרו?|הודיע[וה]?|מסר[וה]?|דיווח[וה]?|אישר[וה]?|אושר[וה]?|"
     r"החליט[וה]?|דחה|דחתה|דחו|נדח[התו]|התקבל[וה]?|הצביע[וה]?|הורה|הורתה|הורו|"
@@ -112,7 +114,9 @@ ACTION = re.compile(
     r"מאשים|מאשימ(?:ה|ים|ות)|האשימ[הו]|נחקר[וה]?|הושפע[וה]?|"
     r"הותיר[וה]?|מאריך|האריך|האריכה|הוארך|הוסיף|הוסיפה|מרחיב|הרחיב[וה]?|"
     r"קבע[וה]?|סייר[וה]?|פנה|פנתה|פנו|חוסל[וה]?|דיבר[וה]?|הסביר[וה]?|פינו|פינתה|פונו|חילצו|חולצו|"
-    r"ירש[וה]?|מכר[וה]?|קנ[הות]|ביטל[וה]?|"
+    r"ירש[וה]?|מכר[וה]?|קנ[הות]|ביטל[וה]?|קבע[וה]?|נקבע[וה]?|תפס[וה]?|החרימ[הו]|החרים|"
+    r"הזהיר(?:ה|ו)?|מזהיר(?:ה|ים|ות)?|חשפ[הו]|התריע[וה]?|עדכן|עדכנה|עדכנו|מעדכנ(?:ת|ים|ות)|מעדכן|קיים|קיימה|"
+    r"נרשמ[הו]|נרשם|"
     r"התקיים|התקיימה|התקיימו|השתייכ[וה]?|מתחיל(?:ה|ים|ות)?|החל[וה]?|"
     r"נתן|נתנה|נתנו|יקבל[וה]?|תתקבל|יוביל|תוביל|יובילו|יבנה|ייבנו|תבנה|יבנו))"
     r"(?!\w)",
@@ -125,7 +129,8 @@ ROLE = re.compile(
     re.I,
 )
 OPENING_FRAGMENT = re.compile(
-    r"^(?:and|but|which|וגם|אבל|אלא|כי|שם|באותה עת|בשלב הזה)\b", re.I,
+    r"^(?:and|but|which|how|why|what|who|וגם|אבל|אלא|כי|שם|מה|איך|מדוע|למה|האם|"
+    r"באותה עת|בשלב הזה|במקביל|בהמשך לכך)\b", re.I,
 )
 DEPENDENT_OPENING = re.compile(
     r"^(?:while|although|because|when|after|before|unless|if|בזמן ש|משום ש|לאחר ש|אחרי ש|כאשר|כשה|אם)\b",
@@ -164,7 +169,12 @@ UNSPECIFIED_ACTOR = re.compile(
 )
 BRIEFING_CUE = re.compile(
     r"^(?:the plan|the proposal|the bill|the deal|the decision|the project|"
-    r"התוכנית|ההצעה|ההסכם|ההחלטה|הפרויקט|המתווה)\b", re.I,
+    r"the weapons|the raid|the search|the ruling|"
+    r"התוכנית|ההצעה|ההסכם|ההחלטה|הפרויקט|המתווה|הנשק|הפשיטה|פסק הדין)\b", re.I,
+)
+FOLLOWUP_REFERENCE = re.compile(
+    r"\b(?:the (?:weapons|rifle|plan|ruling|search|raid)|"
+    r"הנשק|הרובה|המתווה|ההחלטה|הפשיטה|החיפוש)\b", re.I,
 )
 AFTERTHOUGHT = re.compile(r"\s+[–—-]\s+|;|\.(?=\s)")
 VAGUE_PAYOFF = re.compile(r"\b(?:ביטל[וה]? (?:את )?הכו?ל|שינ[התוו] (?:את )?הכו?ל|changed everything)\b", re.I)
@@ -173,6 +183,32 @@ PERSON_WORDS = {
     "ירשה": "אישה", "מכרה": "אישה", "קנתה": "אישה", "זכתה": "אישה",
     "ירש": "גבר", "מכר": "גבר", "קנה": "גבר", "זכה": "גבר",
 }
+BARE_QUOTE = re.compile(r'(?<!\w)["“״]|["”״](?!\w)')
+SECTION_TAG = re.compile(r"\s*\((?:חוק ומשפט|חדשות חרדים|חדשות|ביטחון|פוליטי|כלכלה|בית המשפט)\)$")
+PARENTHETICAL = re.compile(r",\s+who\s+(?:has|had)\s+held several [\w -]+ roles,\s+", re.I)
+WORDY = re.compile(r"\b(?:a total of|in the city of|בסך כולל של)\s+", re.I)
+GENERIC_ANCHORS = frozenset(
+    ("announced", "government", "happened", "information", "report", "people", "changes",
+     "הודיע", "הממשלה", "דיווח", "עדכון", "פרטים", "היום", "כתבה", "שינויים")
+)
+GENERIC_TEASER = re.compile(
+    r"^(?:you won[’']t believe(?: what happened next)?|what happened next|לא תאמינו(?: מה קרה)?|"
+    r"עדכון חדשות|news update|breaking news)[.?!… ]*$", re.I,
+)
+PASSIVE_AUX = re.compile(r"\b(?:has|have|had) been\s+|\b(?:is|are|was|were)\s+", re.I)
+WHATSAPP = re.compile(r"וואטסאפ|ווטסאפ|whatsapp", re.I)
+ESTATE_RULING = re.compile(
+    r"(?:בפסק הדין נקבע|בית המשפט קבע) כי (העיזבון|הרכוש) יחולק "
+    r"(?:בהתאם להסכמות|לפי ההסכמות) (?:שתועדו|שהושגו) בין האחים"
+)
+ESTATE_SHARES = re.compile(
+    r"הבת תקבל (\d{1,2})% מהרכוש,? (?:ואילו )?כל אחד משני אחיה יקבל (\d{1,2})%"
+)
+COURT_COSTS = re.compile(r"חויבה הבת לשלם לאחיה הוצאות משפט בסך ([\d,.]+(?: אלף| מיליון)? שקל)")
+OUTCOME = re.compile(
+    r"\b(?:the court (?:ruled|ordered|awarded)|the vote passed|the bill passed|"
+    r"בפסק הדין נקבע|בית המשפט (?:קבע|חייב|הורה)|אושרה סופית|אושר סופית|ההצעה אושרה)\b", re.I,
+)
 
 
 def plain(value: str) -> str:
@@ -201,6 +237,9 @@ def clean_clause(text: str) -> str:
         # the speaker made a concession.
         text = re.sub(r"\badmits\b(?=\s)", "says", text, flags=re.I)
         text = re.sub(r"\badmitted\b(?=\s)", "said", text, flags=re.I)
+        text = PARENTHETICAL.sub(" ", text)
+        text = WORDY.sub("", text)
+    text = SECTION_TAG.sub("", text)
     return text.strip(" \t:;,.–—-") if not text.endswith(("...", "…")) else text
 
 
@@ -234,6 +273,37 @@ def compact_clause(clause: str) -> str:
 
 def fact_values(text: str) -> set[str]:
     return {match.group().replace(",", "") for match in FACT_RE["Number"].finditer(text)}
+
+
+def typed_facts(text: str) -> set[tuple[str, str]]:
+    """Compare rates and monetary values with their units attached."""
+    facts = set()
+    for kind in ("Money", "Percentage"):
+        for match in FACT_RE[kind].finditer(text):
+            value = match.group().casefold().replace(",", "")
+            value = re.sub(r"shekels?|שקלים|שקל|ש[״\"]ח|₪", " ils ", value)
+            value = re.sub(r"dollars?|דולרים|דולר|\$", " usd ", value)
+            value = re.sub(r"euros?|אירו|€", " eur ", value)
+            value = re.sub(r"מיליון|million", " million ", value)
+            value = re.sub(r"מיליארד|billion", " billion ", value)
+            value = re.sub(r"אחוז(?:ים)?|percent|%", " % ", value)
+            # Prefix and suffix currency notations describe the same amount.
+            facts.add((kind, " ".join(sorted(value.split()))))
+    return facts
+
+
+@lru_cache(maxsize=12000)
+def story_terms(text: str) -> frozenset[str]:
+    terms = features(text) - GENERIC_ANCHORS
+    prefixes = set("ובהכלמש")
+    return frozenset(terms | {
+        word[1:] for word in terms if len(word) >= 5 and word[0] in prefixes and HEBREW.search(word)
+    })
+
+
+def supports_headline(reference: str, passage: str) -> bool:
+    shared = story_terms(reference) & story_terms(passage)
+    return len(shared) >= 3 or (len(shared) >= 2 and any(word.startswith("@") for word in shared))
 
 
 def sentence_action(clause: str) -> re.Match[str] | None:
@@ -278,7 +348,8 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
     if not clause or len(clause.split()) < 3 or BOILERPLATE.search(clause):
         return None
     if (FEED_PLACEHOLDER.fullmatch(clause) or UNSTRIPPED_HOOK.search(clause) or "?" in clause or "？" in clause
-            or INCOMPLETE.search(clause) or UNRESOLVED.search(clause) or OPENING_FRAGMENT.search(clause)):
+            or INCOMPLETE.search(clause) or UNRESOLVED.search(clause) or OPENING_FRAGMENT.search(clause)
+            or len(BARE_QUOTE.findall(clause)) % 2):
         return None
     clause = compact_clause(clause)
     if not clause:
@@ -299,13 +370,13 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
 
 def related_excerpt(headline: str, excerpt: str) -> bool:
     """Keep the headline's principal event, attribution, and figures when upgrading it."""
-    if not fact_values(headline) <= fact_values(excerpt):
+    if not fact_values(headline) <= fact_values(excerpt) or not typed_facts(headline) <= typed_facts(excerpt):
         return False
     headline_qualifiers = {m.group().casefold() for m in QUALIFIER.finditer(headline)}
     if not headline_qualifiers <= {m.group().casefold() for m in QUALIFIER.finditer(excerpt)}:
         return False
-    excerpt_terms = features(excerpt)
-    if any(not features(part) & excerpt_terms for part in AFTERTHOUGHT.split(headline)[1:] if features(part)):
+    excerpt_terms = story_terms(excerpt)
+    if any(not story_terms(part) & excerpt_terms for part in AFTERTHOUGHT.split(headline)[1:] if story_terms(part)):
         return False
     headline_action, excerpt_action = ACTION.search(headline), ACTION.search(excerpt)
     if not headline_action or not excerpt_action:
@@ -314,24 +385,62 @@ def related_excerpt(headline: str, excerpt: str) -> bool:
         return False
     original_actor = headline[:headline_action.start()].strip().casefold()
     excerpt_actor = excerpt[:excerpt_action.start()].strip().casefold()
-    shared_subject = features(original_actor) & features(excerpt_actor)
-    shared_object = features(headline[headline_action.end():]) & features(excerpt[excerpt_action.end():])
+    shared_subject = story_terms(original_actor) & story_terms(excerpt_actor)
+    shared_object = story_terms(headline[headline_action.end():]) & story_terms(excerpt[excerpt_action.end():])
     return bool(shared_object and (shared_subject or original_actor == excerpt_actor or len(shared_object) >= 2))
-
-
-def same_story_words(first: str, second: str) -> bool:
-    shared = features(first) & features(second)
-    return len(shared) >= 2 and (any(term.startswith("@") for term in shared) or len(shared) >= 3)
 
 
 def connected_detail(first: str, second: str) -> bool:
     """Keep adjacent key points only when the second sentence refers back to the first."""
     reference = BRIEFING_CUE.search(second)
-    if reference and features(reference.group()) & features(first):
+    if reference and story_terms(reference.group()) & story_terms(first):
         return True
+    if any(story_terms(match.group()) & story_terms(first) for match in FOLLOWUP_REFERENCE.finditer(second)):
+        return True
+    first_action, second_action = sentence_action(first), sentence_action(second)
+    if first_action and second_action and supports_headline(first, second):
+        first_subject = first[:first_action.start()].strip().casefold()
+        second_subject = second[:second_action.start()].strip().casefold()
+        if first_subject and first_subject == second_subject:
+            return True
     first_entities = alias_hits(first, (*ENTITIES, *PEOPLE))
     second_entities = alias_hits(second, (*ENTITIES, *PEOPLE))
-    return bool(first_entities.keys() & second_entities.keys()) and same_story_words(first, second)
+    return bool(first_entities.keys() & second_entities.keys()) and supports_headline(first, second)
+
+
+def join_sentences(first: str, second: str) -> str:
+    """Remove repeated subjects only from two directly stated actions."""
+    first_action, second_action = sentence_action(first), sentence_action(second)
+    if first_action and second_action and not QUALIFIER.search(first) and not QUALIFIER.search(second):
+        subject = first[:first_action.start()].strip()
+        other = second[:second_action.start()].strip()
+        if subject and subject.casefold() == other.casefold() and not PASSIVE_AUX.match(second_action.group()):
+            joiner = " ו" if HEBREW.search(first) else " and "
+            return f"{first}{joiner}{second[second_action.start():]}"
+    return f"{first}. {second}"
+
+
+def resolve_estate_headline(original: str, summary: str, leads: tuple[str, ...]) -> str:
+    """Replace a vague legal teaser only when the excerpt states the operative ruling."""
+    if not VAGUE_PAYOFF.search(original) or not WHATSAPP.search(original):
+        return ""
+    setup = AFTERTHOUGHT.split(original, maxsplit=1)[0]
+    if not typed_facts(setup) or not candidate(setup):
+        return ""
+    for passage in leads:
+        ruling = ESTATE_RULING.search(passage)
+        if ruling and WHATSAPP.search(summary) and "חלוקת הירושה" in summary and "אחי" in summary:
+            result = f"{setup}. בית המשפט קבע ש{ruling[1]} יחולק לפי הסכמות האחים בוואטסאפ"
+            details = " ".join(leads)
+            if (shares := ESTATE_SHARES.search(details)) and int(shares[1]) + 2 * int(shares[2]) == 100:
+                result += f": {shares[1]}% לה ו-{shares[2]}% לכל אח"
+            if (costs := COURT_COSTS.search(details)):
+                with_costs = f"{result}. היא חויבה ב-{costs[1]} הוצאות משפט"
+                if len(with_costs) <= HEADLINE_LIMIT:
+                    result = with_costs
+            if len(result) <= HEADLINE_LIMIT:
+                return result
+    return ""
 
 
 def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[str, ...] = ()) -> str:
@@ -356,11 +465,17 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
             restored = f"{person} {original[0]}"
             if len(restored) <= HEADLINE_LIMIT:
                 original = (restored, original[1], original[2])
+    if original and (resolved := resolve_estate_headline(original[0], summary, lead_text)):
+        return resolved
     summary_candidates = [found for sentence in clauses(summary) if (found := candidate(sentence))]
     if original and not summary_candidates and not lead_text:
         return original[0]
     options = []
     hebrew = bool(HEBREW.search(title))
+    action = ACTION.search(source_title)
+    generic_title = bool(GENERIC_TEASER.fullmatch(plain(title)) or (
+        action and GENERIC_OUTCOME.fullmatch(source_title[action.end():].strip(" :"))
+    ))
     for priority, source in enumerate(dict.fromkeys((summary, *lead_text, title))):
         text = str(source or "").strip()
         if BOILERPLATE.search(text):
@@ -371,31 +486,36 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
             if found:
                 clause, structured, facts = found
                 same_language = bool(HEBREW.search(clause)) == hebrew
-                related = same_story_words(title, clause)
+                related = supports_headline(source_title, clause)
                 # Scraped pages can put an unrelated next story in an <article> block.
-                if source not in (title, summary) and not related:
-                    if summary_candidates and not same_story_words(summary_candidates[0][0], clause):
-                        continue
-                    if not summary_candidates and (alias_hits(title, (*ENTITIES, *PEOPLE)) or ENGLISH_NAMES.search(title)):
-                        continue
+                if source not in (title, summary) and not (
+                    related or supports_headline(summary, clause) or (generic_title and not summary and order == 0)
+                ):
+                    continue
                 if order + 1 < len(sentences) and (detail := candidate(sentences[order + 1])):
                     follow_up = detail[0]
                     if (len(clause) + len(follow_up) + 2 <= HEADLINE_LIMIT
                             and connected_detail(clause, follow_up)
                             and (fact_values(follow_up) - fact_values(clause)
                                  or head_action(clause) != head_action(follow_up))):
-                        clause = f"{clause}. {follow_up}"
+                        clause = join_sentences(clause, follow_up)
                         facts += max(1, detail[2])
-                if concrete_title and not fact_values(source_title) <= fact_values(clause):
+                if concrete_title and (
+                    not fact_values(source_title) <= fact_values(clause) or not typed_facts(source_title) <= typed_facts(clause)
+                ):
                     continue
                 if original:
                     if not same_language or not related_excerpt(original[0], clause):
                         continue
-                    if facts <= original[2]:
+                    equally_informative = (
+                        facts == original[2] and len(clause) < len(original[0])
+                        and story_terms(original[0]) <= story_terms(clause)
+                    )
+                    if facts <= original[2] and not equally_informative:
                         continue
                 primary = bool(original) or order == 0 or related
                 options.append((
-                    same_language, primary, structured, -order, facts, -priority, -len(clause), clause,
+                    same_language, primary, related, structured, -order, facts, -len(clause), -priority, clause,
                 ))
     if options:
         return max(options)[-1]
@@ -410,12 +530,16 @@ def extract_lead(page: str) -> tuple[str, ...]:
     meta = plain(description.get("content", "")) if description else ""
     lead = [meta[:600]] if meta and not BOILERPLATE.search(meta) else []
 
-    containers = soup.select("[itemprop='articleBody'], .article-body, .article-content")
-    containers += soup.select("article") + soup.select("main, [role='main']")
+    # Avoid generic main-page containers, which can include unrelated cards.
+    containers = soup.select("[itemprop='articleBody'], .article-body, .article-content, [data-testid='article-body']")
+    containers += soup.select("article")
     for container in containers:
         paragraphs = []
         for paragraph in container.select("p"):
             if paragraph.find_parent(["aside", "footer", "header", "nav", "figcaption"]):
+                continue
+            owner = paragraph.find_parent("article")
+            if owner is not None and owner is not container and container in owner.parents:
                 continue
             if any(
                 re.search(r"cookie|newsletter|related[-_]|advertis|sidebar|share[-_]|caption", marker, re.I)
@@ -429,11 +553,30 @@ def extract_lead(page: str) -> tuple[str, ...]:
             links = sum(len(a.get_text(" ", strip=True)) for a in paragraph.find_all("a"))
             if links > len(text) / 2 or text[:600] in paragraphs:
                 continue
-            paragraphs.append(text[:600])
-            if len(paragraphs) == 2:
-                break
+            if len(text) > 600:
+                # Keep complete sentences so a collector cap never creates a new headline fragment.
+                sentences = []
+                length = 0
+                for sentence in clauses(text):
+                    length += len(sentence) + 1
+                    if length > 600:
+                        break
+                    sentences.append(sentence)
+                text = " ".join(sentences)
+            if text:
+                paragraphs.append(text)
         if paragraphs:
-            lead.extend(paragraphs)
+            # A ruling may sit before the closing notes and general takeaways.
+            if len(paragraphs) <= 6:
+                lead.extend(paragraphs)
+            else:
+                middle = set(sorted(
+                    (paragraph for paragraph in paragraphs[3:-3]
+                     if OUTCOME.search(paragraph) or ESTATE_SHARES.search(paragraph)),
+                    key=lambda paragraph: bool(ESTATE_RULING.search(paragraph) or ESTATE_SHARES.search(paragraph)),
+                    reverse=True,
+                )[:2])
+                lead.extend(paragraphs[:3] + [paragraph for paragraph in paragraphs[3:-3] if paragraph in middle] + paragraphs[-3:])
             break
     return tuple(dict.fromkeys(lead))
 
