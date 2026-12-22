@@ -538,7 +538,7 @@ async def enrich_items(
         title, summary = item["title"], item["summary"]
         lead = ()
         headline = generate_factual_headline(title, summary)
-        if not headline or needs_lead(title, summary):
+        if needs_lead(title, summary, headline):
             lead = await fetch_article_lead(client, item["url"], item["channel_name"], semaphore)
             if lead:
                 headline = generate_factual_headline(title, summary, lead)

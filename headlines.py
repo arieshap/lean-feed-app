@@ -6,10 +6,10 @@ import re
 
 from bs4 import BeautifulSoup
 
-from story_analysis import ENGLISH_NAMES, ENTITIES, FACT_RE, HEBREW, PEOPLE, PLACES, alias_hits
+from story_analysis import ENGLISH_NAMES, ENTITIES, FACT_RE, HEBREW, PEOPLE, PLACES, alias_hits, features
 
 
-HEADLINE_LIMIT = 95
+HEADLINE_LIMIT = 175
 METADATA_PREFIX = "[lean-feed:headline:v1]"
 OUTLET_PREFIX = re.compile(
     r"^(?:ynet|n12|mako|kan\s*11|kan news|reshet\s*13|channel\s*14|times of israel|"
@@ -60,14 +60,16 @@ INCOMPLETE = re.compile(
     re.I,
 )
 QUALIFIER = re.compile(
-    r"(?:\b(?:according|said|says|claim(?:s|ed)?|report(?:s|ed|edly)?|allegedly|but|however|not)\b|"
-    r"טרם|לא\b|אבל|אולם|לכאורה|לטענת|לדברי|לפי|נמסר|דווח|דיווח)",
+    r"(?:\b(?:according|said|says|claim(?:s|ed)?|report(?:s|ed|edly)?|alleged(?:ly)?|but|however|not|"
+    r"may|could|expected|proposed|denied|pending|subject to)\b|"
+    r"טרם|לא\b|אבל|אולם|לכאורה|לטענת|לדברי|לפי|נמסר|דווח|דיווח|עשוי|צפוי|הכחיש|בכפוף)",
     re.I,
 )
 ACTION = re.compile(
     r"(?<!\w)(?:said|says|reported|reports|announced|confirmed|denied|"
     r"approved|approves|rejected|rejects|voted|ordered|blocked|opened|opens|closed|"
     r"cut|cuts|raised|raises|fell|falls|rose|rises|increased|increases|reduced|"
+    r"kept|keeps|maintained|maintains|extends|extended|adds|added|expands|expanded|"
     r"released|releases|arrested|arrests|charged|injured|killed|struck|attacked|"
     r"launched|suspended|resumed|resigned|appointed|met|agreed|reached|filed|"
     r"acquitted|convicted|signed|passed|delayed|canceled|cancelled|won|lost|"
@@ -106,7 +108,8 @@ ACTION = re.compile(
     r"בוחנ(?:ת|ים|ות)|בוחן|בדק[וה]?|שוקל(?:ת|ים|ות)?|מתכננ(?:ת|ים|ות)|מתכנן|"
     r"מאיימ(?:ת|ים|ות)|מאיים|מעיד(?:ה|ים|ות)?|הושמע[וה]?|הושעה|הושעו|"
     r"דורש(?:ת|ים|ות)?|מגנה|מגנים|גינ[הוו]|התנגד[וה]?|מתריע(?:ה|ים|ות)?|"
-    r"מאשים|מאשימ(?:ה|ים|ות)|האשימ[הו]|נחקר[וה]?|הושפע[וה]?))"
+    r"מאשים|מאשימ(?:ה|ים|ות)|האשימ[הו]|נחקר[וה]?|הושפע[וה]?|"
+    r"הותיר[וה]?|מאריך|האריך|האריכה|הוארך|הוסיף|הוסיפה|מרחיב|הרחיב[וה]?))"
     r"(?!\w)",
     re.I,
 )
@@ -141,6 +144,13 @@ UNSTRIPPED_HOOK = re.compile(
 )
 ATTRIBUTED_QUOTE = re.compile(r'^[^:?!]{3,65}:\s*["״“‘].+["״”’]$')
 FEED_PLACEHOLDER = re.compile(r"^(?:story details unavailable|פרטי הידיעה אינם זמינים|untitled)$", re.I)
+GENERIC_OUTCOME = re.compile(
+    r"^(?:(?:a|the|its|an|new|major|important|significant)\s+)*"
+    r"(?:changes?|measures?|development|decision|plan|proposal|update|announcement|next steps)$|"
+    r"^(?:על\s+)?(?:את\s+)?(?:שינויים?|צעדים?|התפתחות|החלטה|תוכנית|מתווה|עדכון)"
+    r"(?:\s+(?:חדש(?:ה|ים|ות)?|משמעותי(?:ת|ים|ות)?|חשוב(?:ה|ים|ות)?))?$",
+    re.I,
+)
 
 
 def plain(value: str) -> str:
@@ -151,8 +161,8 @@ def is_teaser(title: str) -> bool:
     return bool(TEASER.search(title) or EMOTION.search(title) or re.search(r"(?:\.\.\.+|…)\s*$", title))
 
 
-def needs_lead(title: str, summary: str) -> bool:
-    return len(summary) < 120 or is_teaser(title) or is_teaser(summary) or title == summary
+def needs_lead(title: str, summary: str, headline: str) -> bool:
+    return len(summary) < 120 or is_teaser(title) or is_teaser(summary) or not headline or not fact_values(headline)
 
 
 def clean_clause(text: str) -> str:
@@ -192,10 +202,13 @@ def compact_clause(clause: str) -> str:
         head = clause[:separator.start()].strip()
         if 24 <= len(head) <= HEADLINE_LIMIT and ACTION.search(head):
             tail = clause[separator.end():]
-            if not QUALIFIER.search(tail) and not INCOMPLETE.search(head) and not TRAILING_VERB.search(head):
+            if not QUALIFIER.search(tail) and not fact_values(tail) and not INCOMPLETE.search(head) and not TRAILING_VERB.search(head):
                 return head
-    # Keep short source headlines intact when a cut would drop context.
-    return clause if len(clause) <= 165 else ""
+    return ""
+
+
+def fact_values(text: str) -> set[str]:
+    return {match.group().replace(",", "") for match in FACT_RE["Number"].finditer(text)}
 
 
 def candidate(text: str) -> tuple[str, bool, int] | None:
@@ -211,7 +224,8 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
     action = ACTION.search(clause)
     actors = set(alias_hits(clause, (*ENTITIES, *PEOPLE, *PLACES)))
     named = bool(actors or ROLE.search(clause) or ENGLISH_NAMES.search(clause))
-    concrete = sum(bool(pattern.search(clause)) for kind, pattern in FACT_RE.items() if kind != "Number")
+    concrete = 2 * min(len(fact_values(clause)), 2)
+    concrete += sum(bool(pattern.search(clause)) for kind, pattern in FACT_RE.items() if kind != "Number")
     attributed = named and ATTRIBUTED_QUOTE.fullmatch(clause)
     if TRAILING_VERB.search(clause):
         return None
@@ -219,50 +233,38 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
         return None
     if action and action.end() == len(clause) and action.start() == 0:
         return None
+    if action and GENERIC_OUTCOME.fullmatch(clause[action.end():].strip(" :")):
+        return None
     # A short declarative sentence is a valid fallback even when its actor
     # isn't in the local entity vocabulary. Prefer a supported named actor.
     return clause, bool(named and action), concrete + bool(actors)
 
 
-def same_action_with_detail(headline: str, excerpt: str) -> bool:
-    """Use a more specific source sentence when subject and action agree."""
-    if QUALIFIER.search(headline) or any(quote in headline for quote in ('"', "״", "“", "”", "‘", "’")):
+def related_excerpt(headline: str, excerpt: str) -> bool:
+    """Keep the headline's principal event, attribution, and figures when upgrading it."""
+    if not fact_values(headline) <= fact_values(excerpt):
+        return False
+    headline_qualifiers = {m.group().casefold() for m in QUALIFIER.finditer(headline)}
+    if not headline_qualifiers <= {m.group().casefold() for m in QUALIFIER.finditer(excerpt)}:
         return False
     headline_action, excerpt_action = ACTION.search(headline), ACTION.search(excerpt)
     if not headline_action or not excerpt_action:
+        return len(features(headline) & features(excerpt)) >= 3
+    if headline_action.group().casefold()[:3] != excerpt_action.group().casefold()[:3]:
         return False
     original_actor = headline[:headline_action.start()].strip().casefold()
     excerpt_actor = excerpt[:excerpt_action.start()].strip().casefold()
-    if not original_actor or original_actor != excerpt_actor:
-        return False
-    if headline_action.group().casefold()[:3] != excerpt_action.group().casefold()[:3]:
-        return False
-    old_tail = headline[headline_action.end():].casefold()
-    new_tail = excerpt[excerpt_action.end():].casefold()
-    shared = set(re.findall(r"\w{3,}", old_tail)) & set(re.findall(r"\w{3,}", new_tail))
-    if not shared.difference({"the", "for", "with", "from", "that", "this", "were", "was"}):
-        return False
-    return any(
-        pattern.search(excerpt) and not pattern.search(headline)
-        for kind, pattern in FACT_RE.items() if kind != "Number"
-    )
+    shared_subject = features(original_actor) & features(excerpt_actor)
+    shared_object = features(headline[headline_action.end():]) & features(excerpt[excerpt_action.end():])
+    return bool(shared_object and (shared_subject or original_actor == excerpt_actor or len(shared_object) >= 2))
 
 
 def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[str, ...] = ()) -> str:
     """Return a source-grounded headline, or an empty string when evidence is insufficient."""
-    good_title = candidate(title)
-    if good_title and not is_teaser(title):
-        for source in (*lead_text, summary):
-            if not BOILERPLATE.search(str(source or "").strip()):
-                for sentence in clauses(str(source or "")):
-                    found = candidate(sentence)
-                    if found and same_action_with_detail(good_title[0], found[0]):
-                        return found[0]
-        return good_title[0]
-
+    original = candidate(title) if not is_teaser(title) else None
     options = []
     hebrew = bool(HEBREW.search(title))
-    for priority, source in enumerate((*lead_text, summary, title)):
+    for priority, source in enumerate(dict.fromkeys((summary, *lead_text, title))):
         text = str(source or "").strip()
         if BOILERPLATE.search(text):
             continue
@@ -270,11 +272,14 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
             found = candidate(sentence)
             if found:
                 clause, structured, facts = found
+                same_language = bool(HEBREW.search(clause)) == hebrew
+                if original and (not same_language or facts <= original[2] or not related_excerpt(original[0], clause)):
+                    continue
+                primary = bool(original) or order == 0 or related_excerpt(title, clause)
                 options.append((
-                    bool(HEBREW.search(clause)) == hebrew, -priority, -order,
-                    structured, facts, -len(clause), clause,
+                    same_language, primary, facts - 2 * order, structured, -priority, -len(clause), clause,
                 ))
-    return max(options)[-1] if options else ""
+    return max(options)[-1] if options else original[0] if original else ""
 
 
 def extract_lead(page: str) -> tuple[str, ...]:

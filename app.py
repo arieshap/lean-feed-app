@@ -26,7 +26,7 @@ from collector import (
     score_topic_framing,
     scoring_text,
 )
-from headlines import generate_factual_headline, is_teaser, plain, unpack_summary
+from headlines import generate_factual_headline, plain, unpack_summary
 from local_feed import last_collection, load_articles, merge_articles, pending_count
 from media_radar import RULES, article_flags, matches_filter
 from story_analysis import (
@@ -536,7 +536,7 @@ def headline_link(row: dict, highlighted_title: str | None = None, *, label: str
 @lru_cache(maxsize=5000)
 def display_headline(original: str, summary: str, lead: tuple[str, ...]) -> tuple[str, bool]:
     generated = generate_factual_headline(original, summary, lead)
-    return generated, bool(generated and generated != plain(original) and is_teaser(original))
+    return generated, bool(generated and generated != plain(original).rstrip("."))
 
 
 def framing_badge(label: str) -> str:
