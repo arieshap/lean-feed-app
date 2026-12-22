@@ -148,7 +148,7 @@ PROFILES = {
     "Full Live Feed": (set(MIXER_CATEGORIES), "Last 24h", (0, 1440)),
 }
 
-st.set_page_config(page_title="Bassline", page_icon="📰", layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title="Bassline", page_icon="📰", layout="wide", initial_sidebar_state="collapsed")
 
 st.html(APP_DIR / "bassline.css")
 
@@ -452,7 +452,7 @@ def rank_article(row: dict, weights: dict, targets: dict, leans: dict, strict: b
 
 
 def channel_pill(channel: str) -> str:
-    label = html.escape(CHANNEL_LABELS.get(channel, channel))
+    label = isolated(CHANNEL_LABELS.get(channel, channel))
     return f'<span class="channel-pill" style="--outlet-color:{CHANNEL_COLORS.get(channel, "#475569")}">{label}</span>'
 
 
@@ -638,10 +638,10 @@ def comparison_markup(members: tuple, topic: str, details: tuple, families: set 
             + [(term, color) for _, terms, color in choices for term in terms]
         )
         headers.append(
-            f'<th scope="col" dir="ltr">{channel_pill(row["channel_name"])}'
-            f' <span class="time-label">{row["_published_local"]:%d/%m %H:%M %Z}</span>'
+            f'<div class="comparison-meta">{channel_pill(row["channel_name"])}'
+            f'<span class="time-label">{row["_published_local"]:%d/%m %H:%M %Z}</span></div>'
             f'<p>{html.escape(category)} · {framing_badge(article_framing(row, topic).label) if score_value(row[score_column]) >= RELEVANCE_THRESHOLD else "Low topic match"}</p>'
-            f'{headline_link(row, marked(row["title"], highlights))}</th>'
+            f'{headline_link(row, marked(row["title"], highlights))}'
         )
 
         differences = []
@@ -655,7 +655,7 @@ def comparison_markup(members: tuple, topic: str, details: tuple, families: set 
             if missing:
                 differences.append(
                     f'<li>{key[0]} · <mark>{isolated(mention)}</mark><br>'
-                    f'<small>Exact mention absent from {html.escape(", ".join(missing))}</small></li>'
+                    f'<small>Exact mention absent from {", ".join(map(isolated, missing))}</small></li>'
                 )
         facts.append(or_empty(
             ("<ul>" + "".join(differences) + "</ul>" if differences else "")
@@ -672,9 +672,11 @@ def comparison_markup(members: tuple, topic: str, details: tuple, families: set 
         ("facts", "Facts, Numbers & Cited Sources", facts),
     )
     visible_sections = [(title, cells) for family, title, cells in sections if families is None or family in families]
-    radar_column = '<th scope="col"><bdi dir="rtl">הנדסת תודעה</bdi><br>Rule Breakdown</th>' if radar_enabled else ""
+    radar_heading = '<bdi dir="rtl">הנדסת תודעה</bdi> · Rule Breakdown'
+    radar_markup = radar_breakdown(members) if radar_enabled else ""
+    radar_column = f'<th scope="col">{radar_heading}</th>' if radar_enabled else ""
     radar_cell = (
-        f'<td dir="ltr" rowspan="{len(visible_sections)}">{radar_breakdown(members)}</td>'
+        f'<td dir="ltr" rowspan="{len(visible_sections)}">{radar_markup}</td>'
         if radar_enabled else ""
     )
     body = "".join(
@@ -683,12 +685,26 @@ def comparison_markup(members: tuple, topic: str, details: tuple, families: set 
         + (radar_cell if index == 0 else "") + "</tr>"
         for index, (title, cells) in enumerate(visible_sections)
     )
-    return (
-        f'<div class="comparison-scroll" tabindex="0" role="region" aria-label="Outlet comparison table">'
+    desktop_headers = "".join(f'<th scope="col">{header}</th>' for header in headers)
+    table = (
+        '<div class="comparison-scroll" tabindex="0" role="region" aria-label="Outlet comparison table">'
         f'<table class="comparison-table" dir="ltr" '
         f'aria-label="Editorial differences by outlet" style="min-width:{10 + 13 * len(members) + (14 if radar_enabled else 0)}rem">'
-        f'<thead><tr><th scope="col">Editorial choices</th>{"".join(headers)}{radar_column}</tr></thead>'
+        f'<thead><tr><th scope="col">Editorial choices</th>{desktop_headers}{radar_column}</tr></thead>'
         f'<tbody>{body}</tbody></table></div>'
+    )
+    cards = []
+    for index, header in enumerate(headers):
+        choices = "".join(
+            f'<dt>{html.escape(title)}</dt><dd>{cells[index]}</dd>'
+            for title, cells in visible_sections
+        )
+        cards.append(f'<article class="comparison-outlet"><header>{header}</header><dl>{choices}</dl></article>')
+    if radar_enabled:
+        cards.append(f'<section class="comparison-outlet"><h3>{radar_heading}</h3>{radar_markup}</section>')
+    return (
+        f'<div class="outlet-comparison">{table}'
+        f'<div class="comparison-stack" dir="ltr">{"".join(cards)}</div></div>'
     )
 
 
@@ -720,7 +736,7 @@ def source_articles(members: tuple) -> str:
     for member in members:
         title = member["title"]
         link = html.escape(safe_url(member["url"]), quote=True)
-        label = html.escape(CHANNEL_LABELS[member["channel_name"]])
+        label = isolated(CHANNEL_LABELS[member["channel_name"]])
         items.append(
             f'<li><strong>{label}</strong>'
             f'<a href="{link}" target="_blank" rel="noopener noreferrer">{isolated(title)}</a></li>'
@@ -753,7 +769,7 @@ def framing_explanation(members: tuple, topic: str, label: str) -> str:
         )
     for row in members:
         report = article_framing(row, topic)
-        source = html.escape(CHANNEL_LABELS[row["channel_name"]])
+        source = isolated(CHANNEL_LABELS[row["channel_name"]])
         outcome = html.escape(report.label) if score_value(row[field]) >= RELEVANCE_THRESHOLD else "Low topic match"
         content.append(f"<section><p><strong>{source} · {outcome}</strong></p>")
         if not report.evidence:
@@ -779,7 +795,11 @@ def render_story(members: tuple, ranked: dict, badge: str = "", *, view: str = "
     timestamp = row["_published_local"].strftime("%d %b · %H:%M %Z")
     tag = f'<span class="perspective-pill">{html.escape(badge)}</span>' if badge else ""
     category_html = category if reports else "Unclassified"
-    names = " • ".join(html.escape(CHANNEL_LABELS[channel]) for channel in channels)
+    names = [
+        f'<span class="source-name">{isolated(CHANNEL_LABELS[channel])}</span>'
+        for channel in channels
+    ]
+    names = '<span class="source-separator" aria-hidden="true"> • </span>'.join(names)
     sources = f"<strong>Covered by {len(channels)} sources</strong> · {names}" if len(channels) > 1 else names
     indicator = '<span class="auto-headline" title="Headline drawn from article text">Auto-headline</span>' if rewritten else ""
     flags = cluster_radar(members, coverage_flag(members)) if radar_enabled else {}
