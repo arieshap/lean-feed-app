@@ -1,4 +1,5 @@
 import html
+import logging
 import os
 import sqlite3
 import subprocess
@@ -39,6 +40,7 @@ from story_analysis import (
 
 
 APP_DIR = Path(__file__).resolve().parent
+LOGGER = logging.getLogger(__name__)
 SYNC_FILE = APP_DIR / ".last_synced"
 ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 
@@ -218,14 +220,15 @@ class SupabaseQueryError(RuntimeError):
 
 
 def setting(name: str) -> str:
-    value = os.getenv(name, "").strip()
+    trim = " \t\r\n\"'"
+    value = os.getenv(name, "").strip(trim)
     if value:
         return value
     try:
-        value = str(st.secrets.get(name) or "").strip()
+        value = str(st.secrets.get(name) or "").strip(trim)
     except StreamlitSecretNotFoundError:
         value = ""
-    return value or (dotenv_values(APP_DIR / ".env").get(name) or "").strip()
+    return value or (dotenv_values(APP_DIR / ".env").get(name) or "").strip(trim)
 
 
 def require_setting(name: str) -> str:
@@ -235,10 +238,27 @@ def require_setting(name: str) -> str:
     return value
 
 
+def supabase_read_connection() -> tuple[str, dict[str, str]]:
+    base = require_setting("SUPABASE_URL").rstrip("/")
+    try:
+        parts = urlsplit(base)
+        valid = parts.scheme in {"https", "http"} and parts.hostname and parts.port != 0
+    except ValueError:
+        valid = False
+    if not valid or parts.username is not None or parts.path or parts.query or parts.fragment:
+        raise SupabaseQueryError("SUPABASE_URL must be the project origin, without a REST path.")
+    key = require_setting("SUPABASE_PUBLISHABLE_KEY")
+    if key.startswith("sb_secret_") or not key.isascii() or any(char.isspace() for char in key):
+        raise SupabaseQueryError("SUPABASE_PUBLISHABLE_KEY must contain a public Supabase key.")
+    headers = {"apikey": key}
+    if not key.startswith("sb_publishable_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return base, headers
+
+
 @st.cache_data(ttl=60, show_spinner=False)
 def load_channel_items(limit: int, channels: tuple[str, ...]) -> list[dict[str, Any]]:
-    supabase_url = require_setting("SUPABASE_URL").rstrip("/")
-    publishable_key = require_setting("SUPABASE_PUBLISHABLE_KEY")
+    supabase_url, headers = supabase_read_connection()
     params = {
         "select": "id,title,summary,url,channel_name,published_at",
         "order": "published_at.desc.nullslast,id.asc",
@@ -246,7 +266,7 @@ def load_channel_items(limit: int, channels: tuple[str, ...]) -> list[dict[str, 
     }
     rows = []
     try:
-        with httpx.Client(headers={"apikey": publishable_key, "Authorization": f"Bearer {publishable_key}"}, timeout=20) as client:
+        with httpx.Client(headers=headers, timeout=20) as client:
             while len(rows) < limit:
                 response = client.get(
                     f"{supabase_url}/rest/v1/channel_items",
@@ -259,8 +279,17 @@ def load_channel_items(limit: int, channels: tuple[str, ...]) -> list[dict[str, 
                 if not page:
                     break
                 rows.extend(page)
-    except (httpx.HTTPError, ValueError) as exc:
-        raise SupabaseQueryError("Unable to load the Supabase feed. Check the connection and read permissions.") from exc
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        try:
+            data = exc.response.json()
+        except ValueError:
+            data = {}
+        if isinstance(data, dict) and data.get("code") == "42501":
+            raise SupabaseQueryError(f"Supabase denied public SELECT on channel_items (HTTP {status}, 42501).") from exc
+        raise SupabaseQueryError(f"Supabase rejected the channel_items read (HTTP {status}).") from exc
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        raise SupabaseQueryError(f"The channel_items request failed ({type(exc).__name__}).") from exc
     return rows
 
 
@@ -712,12 +741,11 @@ def comparison_markup(members: tuple, topic: str, details: tuple, families: set 
 
 
 def submit_feedback(row: dict, issue_type: str, note: str) -> None:
-    base = require_setting("SUPABASE_URL").rstrip("/")
-    key = require_setting("SUPABASE_PUBLISHABLE_KEY")
+    base, headers = supabase_read_connection()
     try:
         response = httpx.post(
             f"{base}/rest/v1/item_feedback",
-            headers={"apikey": key, "Authorization": f"Bearer {key}", "Prefer": "return=minimal"},
+            headers={**headers, "Prefer": "return=minimal"},
             json={
                 "item_id": row["id"], "channel_name": row["channel_name"],
                 "title": row["title"], "issue_type": issue_type,
@@ -1041,6 +1069,7 @@ if local_sync_enabled:
 try:
     remote_articles = load_channel_items(query_limit, selected_channels)
 except SupabaseQueryError as exc:
+    LOGGER.error("Feed unavailable. %s", exc)
     if not local_articles:
         st.error(str(exc) if local_sync_enabled else "The news feed is temporarily unavailable.")
         st.stop()
