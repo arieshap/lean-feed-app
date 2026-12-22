@@ -6,6 +6,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from headlines import unpack_summary
+
 
 CACHE_PATH = Path(__file__).resolve().parent / ".local-feed.sqlite3"
 
@@ -118,6 +120,13 @@ def merge_articles(remote: list[dict], local: list[dict], limit: int) -> list[di
         stored = merged.get(row["url"])
         if stored is None:
             merged[row["url"]] = row
-        elif publication_time(row) >= publication_time(stored):
+            continue
+        incoming_time, stored_time = publication_time(row), publication_time(stored)
+        if incoming_time == stored_time:
+            _, _, local_excerpt = unpack_summary(row.get("summary"))
+            _, _, saved_excerpt = unpack_summary(stored.get("summary"))
+            if len(local_excerpt) < len(saved_excerpt):
+                continue
+        if incoming_time >= stored_time:
             merged[row["url"]] = {**row, "id": stored["id"], "_local_only": False}
     return sorted(merged.values(), key=lambda row: (-publication_time(row), row.get("url") or row["id"]))[:limit]

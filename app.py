@@ -150,69 +150,7 @@ PROFILES = {
 
 st.set_page_config(page_title="Bassline", page_icon="📰", layout="wide", initial_sidebar_state="auto")
 
-st.markdown(
-    """
-    <style>
-      [data-testid="stApp"], [data-testid="stHeader"] { background:#FAFAFA; color:#111827; color-scheme:light; }
-      [data-testid="stApp"] *, [data-testid="stApp"] *::before, [data-testid="stApp"] *::after {
-        animation:none !important; transition:none !important; scroll-behavior:auto !important;
-      }
-      .block-container { box-sizing:border-box; max-width:720px; padding:3rem clamp(1rem,3vw,2rem) 3rem; margin-inline:auto; }
-      [data-testid="stSidebar"] { border-right:1px solid #E5E7EB; }
-      h1.hero-title { color:#111827; font:700 34px/1.12 Georgia,serif; letter-spacing:-.035em; margin:0; padding:0 0 .55rem; border-bottom:1px solid #E5E7EB; }
-      .knob-shell { display:flex; align-items:center; gap:.55rem; padding:.1rem 0; }
-      .knob { width:30px; height:30px; border-radius:50%; position:relative; background:radial-gradient(circle at 42% 35%,#fff 0,#e2e8f0 55%,#94a3b8 100%); box-shadow:inset 0 0 0 1px rgba(15,23,42,.2); }
-      .knob::after { content:""; position:absolute; width:3px; height:6px; border-radius:4px; background:var(--knob-color); left:13.5px; top:2px; transform-origin:1.5px 13px; transform:rotate(var(--knob-angle)); }
-      .knob-value { position:absolute; inset:0; display:grid; place-items:center; font-size:1rem; font-weight:850; color:#172033; padding-top:3px; }
-      .dial-readout { font-size:.76rem; font-weight:700; }
-      .article-card { padding:0; overflow-wrap:anywhere; }
-      .topic-kicker { color:#4B5563; font-size:12px; font-weight:650; line-height:1.3; margin-bottom:.28rem; }
-      .card-meta { color:#4B5563; display:flex; flex-wrap:wrap; align-items:baseline; column-gap:.55rem; row-gap:.22rem; margin-top:.42rem; font-size:13px; line-height:1.5; }
-      .source-line strong { font-weight:700; }
-      .radar-score { display:inline-flex; background:#f4ebe0; color:#6b370c; padding:0 .35rem; border-radius:.25rem; }
-      .radar-evidence { display:grid; gap:.65rem; font-size:.84rem; }
-      .radar-evidence p { margin:.25rem 0; }
-      .channel-pill { display:inline-flex; align-items:center; gap:.32rem; font-size:.76rem; font-weight:750; }
-      .channel-pill::before { content:""; width:.42rem; height:.42rem; background:var(--outlet-color); border-radius:50%; }
-      .time-label { white-space:nowrap; font-variant-numeric:tabular-nums; }
-      h2.story-title { padding:0; margin:0; font:inherit; }
-      .headline { display:block; color:#111827 !important; text-decoration:none !important; font:700 19px/1.35 Georgia,serif; margin:0; text-align:start; text-wrap:pretty; }
-      .headline[dir="rtl"] { font-family:Arial,"Noto Sans Hebrew",sans-serif; }
-      .headline:hover { text-decoration:underline !important; text-underline-offset:3px; }
-      .headline:focus-visible { outline:2px solid #14746f; outline-offset:4px; border-radius:2px; }
-      .lean-pill { display:inline-flex; font-weight:650; padding:0 .32rem; border:1px solid #E5E7EB; border-radius:.25rem; }
-      .perspective-pill { color:#6b370c; font-weight:650; }
-      .rank-caption { margin:.55rem 0 0; opacity:.82; font-size:.8rem; }
-      .framing-spans { font-size:13px; color:#4B5563; }
-      .framing-spans q { overflow-wrap:anywhere; }
-      .comparison-scroll { overflow-x:auto; }
-      .comparison-table { width:100%; border-collapse:collapse; table-layout:fixed; }
-      .comparison-table th,.comparison-table td { min-width:13rem; padding:.65rem .75rem; border-bottom:1px solid #E5E7EB; vertical-align:top; overflow-wrap:anywhere; }
-      .comparison-table ul { padding-inline-start:1.15rem; margin:.25rem 0; }
-      .comparison-table p { margin:.25rem 0; }
-      .comparison-table mark { color:#513200; background:#fef3c7; padding:0 .12rem; border-radius:3px; }
-      .comparison-table mark.blue { color:#1e3a8a; background:#dbeafe; }
-      .comparison-table mark.rose { color:#881337; background:#ffe4e6; }
-      .comparison-table mark.green { color:#14532d; background:#dcfce7; }
-      .comparison-table .evidence-gap { opacity:.76; font-size:.78rem; }
-      .comparison-table th[scope=row] { background:rgba(100,116,139,.08); min-width:10rem; width:10rem; text-align:start; }
-      [class*="st-key-story_"] { padding:.66rem 0; border-bottom:1px solid #E5E7EB; }
-      [class*="st-key-story_"] [data-testid="stExpander"] details { border:0; border-radius:0; }
-      [class*="st-key-story_"] [data-testid="stExpander"] summary { color:#4B5563; padding:.2rem 0; }
-      [class*="st-key-story_"] [data-testid="stExpander"] summary p { font-size:13px; }
-      [class*="st-key-story_"] [data-testid="stExpander"] summary:focus-visible {
-        outline:2px solid #14746f; outline-offset:2px;
-      }
-      .source-links { margin:.15rem 0; padding-inline-start:1.2rem; font-size:14px; }
-      .source-links li + li { margin-top:.45rem; }
-      .source-links a { color:#0B635B; margin-inline-start:.25rem; }
-      .score-evidence { font-size:14px; line-height:1.45; }
-      .score-evidence p { margin:.25rem 0; }
-      .score-evidence section { border-top:1px solid #E5E7EB; padding:.45rem 0; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.html(APP_DIR / "bassline.css")
 
 
 class SupabaseQueryError(RuntimeError):
@@ -746,7 +684,8 @@ def comparison_markup(members: tuple, topic: str, details: tuple, families: set 
         for index, (title, cells) in enumerate(visible_sections)
     )
     return (
-        f'<div class="comparison-scroll"><table class="comparison-table" dir="ltr" '
+        f'<div class="comparison-scroll" tabindex="0" role="region" aria-label="Outlet comparison table">'
+        f'<table class="comparison-table" dir="ltr" '
         f'aria-label="Editorial differences by outlet" style="min-width:{10 + 13 * len(members) + (14 if radar_enabled else 0)}rem">'
         f'<thead><tr><th scope="col">Editorial choices</th>{"".join(headers)}{radar_column}</tr></thead>'
         f'<tbody>{body}</tbody></table></div>'
@@ -847,13 +786,15 @@ def render_story(members: tuple, ranked: dict, badge: str = "", *, view: str = "
     radar = f'<span class="radar-score" title="Radar cues found in the available excerpts">Radar · {len(flags)}</span>' if flags else ""
     framing = framing_badge(framing_label_text)
     spans = framing_preview(reports, framing_label_text) if framing else ""
+    signals = f'<div class="story-signals">{framing}{spans}{radar}{tag}</div>' if framing or radar or tag else ""
     markup = f"""
         <article class="article-card" dir="ltr">
         <div class="topic-kicker">{html.escape(category_html)}</div>
         <h2 class="story-title">{headline_link(row, label=headline)}</h2>
         <div class="card-meta"><span class="source-line">{sources}</span>
         <time class="time-label" datetime="{row["_published_local"].isoformat()}">{timestamp}</time>
-        {framing}{spans}{radar}{tag}{indicator}</div>
+        {indicator}</div>
+        {signals}
         </article>
     """
     story_key = f'{view}_{min(str(member["id"]) for member in members)}'
@@ -893,7 +834,8 @@ def render_story(members: tuple, ranked: dict, badge: str = "", *, view: str = "
         summary = str(row.get("summary") or "").strip()
         lead = row["_lead_text"] or ((summary,) if summary and summary != row["title"].strip() else ())
         if lead:
-            panel.html("".join(f'<p dir="{direction(text)}" style="text-align:start">{isolated(text)}</p>' for text in lead))
+            paragraphs = "".join(f'<p dir="{direction(text)}" style="text-align:start">{isolated(text)}</p>' for text in lead)
+            panel.html(f'<div class="source-excerpts">{paragraphs}</div>')
         else:
             panel.caption("No separate summary in the source feed.")
         if ranked["relevance"]:
@@ -1066,7 +1008,8 @@ with st.sidebar:
         for hebrew, english, explanation in RULES.values():
             st.html(f'<p><strong>{isolated(hebrew)} · {html.escape(english)}</strong><br>{html.escape(explanation)}</p>')
 
-st.html(f'<h1 class="hero-title">{html.escape("Bassline" if view == "Unified Feed" else view)}</h1>')
+masthead = st.empty()
+masthead.html('<header class="bass-masthead"><h1 class="hero-title">Bassline</h1></header>')
 if not radar_enabled:
     radar_filter = "all"
 mix_summary = st.sidebar.empty()
@@ -1226,7 +1169,17 @@ def show_mix_summary(count_label: str) -> None:
         + (f' at {topic_weights[topic]}%' if topic_weights[topic] != 100 else "")
         for topic in active_weights
     )
-    mix_summary.caption(f"{count_label} · {len(selected_channels)} outlets · {language}\n\n{mix or 'No active topics'}")
+    mix_summary.caption(mix or "No active topics")
+    time_filter = st.session_state["time_preset"]
+    if time_filter == "Custom":
+        time_filter = f"{minute_label(start_minute)}–{minute_label(end_minute)} Israel time"
+    view_label = f"<strong>{html.escape(view)}</strong><span>·</span>" if view == "Outlet Compare" else ""
+    masthead.html(
+        '<header class="bass-masthead"><h1 class="hero-title">Bassline</h1>'
+        f'<p class="feed-status" aria-live="polite">{view_label}<strong>{html.escape(count_label)}</strong>'
+        f'<span>·</span><span>{len(selected_channels)} outlets selected</span>'
+        f'<span>·</span><span>{html.escape(time_filter)}</span></p></header>'
+    )
 
 
 def render_feed():
