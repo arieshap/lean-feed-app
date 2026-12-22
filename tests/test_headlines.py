@@ -74,3 +74,21 @@ def test_unrelated_article_page_content_is_not_used():
     title = "An update on the Netanyahu appointment"
     unrelated = "The city approved a plan to build 1,200 homes in Jerusalem."
     assert generate_factual_headline(title, "", (unrelated,)) == ""
+
+
+def test_whatsapp_inheritance_story_keeps_amount_mechanism_and_actor():
+    title = "ירשה דירה ב-2.4 מיליון שקל - והודעת וואטסאפ אחת ביטלה הכול"
+    summary = (
+        "את המילים הללו כתבה אישה בקבוצת הוואטסאפ המשותפת לה ולשני אחיה, במהלך דיונים על חלוקת הירושה. "
+        "אלא שכאשר ביקשה לחזור בה מההסכמות, פנו אחיה לבית המשפט."
+    )
+    headline = generate_factual_headline(title, summary)
+    assert headline.startswith("אישה ירשה דירה ב-2.4 מיליון שקל")
+    assert "וואטסאפ" in headline
+    assert not headline.startswith("אלא")
+
+
+def test_standalone_excerpt_cannot_drop_concrete_facts_in_a_nominal_title():
+    title = "A $2.4 million apartment inheritance and a WhatsApp dispute"
+    summary = "The siblings filed a petition in court after discussing their father's will."
+    assert generate_factual_headline(title, summary) == title

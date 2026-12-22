@@ -5,7 +5,7 @@ from functools import lru_cache
 from math import isfinite
 from urllib.parse import unquote, urlsplit
 
-from story_analysis import QUOTE, phrase_hits, phrase_pattern
+from story_analysis import ENTITIES, FACT_RE, PEOPLE, QUOTE, alias_hits, features, phrase_hits, phrase_pattern
 
 
 RULES = {
@@ -28,6 +28,26 @@ RULES = {
     "exclusion": (
         "סיקור חד־צדדי", "One-Sided Coverage",
         "Every topic-relevant excerpt in the cluster uses the same non-neutral framing across multiple outlets.",
+    ),
+    "stat_context": (
+        "הקשר מספרי חסר", "Missing Statistical Context",
+        "The excerpt reports a relative change without a starting value, or a poll result without sample size or field dates.",
+    ),
+    "certainty": (
+        "ודאות ללא ייחוס", "Certainty Without Attribution",
+        "The outlet asserts proof or exclusive causation in an excerpt without citing supporting evidence.",
+    ),
+    "reply_gap": (
+        "תגובה חסרה", "Response Missing in Excerpt",
+        "Another outlet quotes or reports a response from the named subject of the same allegation.",
+    ),
+    "caveat_gap": (
+        "הסתייגות חסרה", "Qualification Missing in Excerpt",
+        "Another outlet qualifies the same figure or explicitly attributes it to a source.",
+    ),
+    "agent_gap": (
+        "מבצע הפעולה חסר", "Actor Missing in Excerpt",
+        "Another outlet identifies an actor for the same action described in the passive voice.",
     ),
 }
 
@@ -88,6 +108,58 @@ PROMOTIONAL_CLAIM = (
     "groundbreaking", "breakthrough", "record-breaking", "unprecedented", "proves",
     "new study finds", "new study shows", "מחקר חדש קובע", "פורצת דרך", "פורץ דרך", "חסר תקדים",
 )
+POLL = ("poll", "polls", "polling", "survey", "סקר", "סקרים")
+PERCENT = FACT_RE["Percentage"]
+RELATIVE_CHANGE = re.compile(
+    r"\b(?:rose|fell|increased|decreased|jumped|dropped|grew|declined|על[התוו]|ירד[הוו]?|זינק[הוו]?|צנח[הוו]?|גדל[הוו]?)\s+"
+    r"(?:by\s+|ב[-־ ]?|כ[-־ ]?)?\d+(?:[.,]\d+)?\s*(?:%|percent\b|אחוז(?:ים)?\b)", re.I,
+)
+BASELINE = re.compile(
+    r"\b(?:from|previously|starting at|baseline|לעומת|מבסיס של)\s+(?:[\w₪$'-]+\s+){0,3}\d|"
+    r"\bמ[-־]\d|\b\d+(?:[.,]\d+)?\s*(?:to|ל[-־])\s*\d", re.I,
+)
+POLL_METHOD = re.compile(
+    r"\b(?:sample size|field(?:work|ed)|margin of error|conducted between|"
+    r"נשאלים|משיבים|גודל המדגם|טעות הדגימה|נערך בין|נערך בימים)\b|"
+    r"\b\d[\d,]*\s+(?:respondents|adults|voters|participants)\b", re.I,
+)
+ALLEGATION = (
+    "accused", "accuses", "alleged", "alleges", "allegations", "האשימו", "האשים", "האשימה", "מאשים", "טען נגד",
+)
+REPLY = (
+    "denied", "denies", "said in response", "declined to comment", "did not respond", "did not reply",
+    "הכחיש", "הכחישה", "מסר בתגובה", "מסרה בתגובה", "לא הגיב", "לא הגיבה", "סירב להגיב",
+)
+QUALIFICATION = (
+    "preliminary", "estimated", "estimate", "not independently verified", "could not verify",
+    "according to", "ראשוני", "ראשונית", "לפי הערכה", "טרם אומת", "לא ניתן לאמת", "על פי", "לפי",
+)
+CERTAINTY = (
+    "proves that", "the sole cause", "the only cause", "caused entirely by", "there is no doubt that",
+    "מוכיח כי", "מוכיחה כי", "הגורם היחיד", "הסיבה היחידה", "אין ספק כי",
+)
+SUPPORTING_EVIDENCE = (
+    "the study", "the analysis", "the investigation found", "court records", "published data",
+    "המחקר", "הניתוח", "ממצאי התחקיר", "מסמכי בית המשפט", "הנתונים שפורסמו",
+)
+ACTIONS = (
+    (r"\b(?:was|were) killed\b|\bנהרג[וו]?\b", r"\b(?:killed|הרג[וה]?)\b"),
+    (r"\b(?:was|were) arrested\b|\bנעצר[וה]?\b", r"\b(?:arrested|עצר[וה]?)\b"),
+    (r"\b(?:was|were) attacked\b|\bהותקפ[הו]?\b|\bהותקף\b", r"\b(?:attacked|תקף|תקפה|תקפו)\b"),
+)
+ACTION_PATTERNS = tuple((re.compile(p, re.I), re.compile(a, re.I)) for p, a in ACTIONS)
+KNOWN_AGENT = re.compile(r"\b(?:police|troops|soldiers|military|officers|forces|המשטרה|שוטרים|חיילים|צה[״\"]ל|כוחות)\b", re.I)
+
+
+def article_excerpts(title: str, summary: str, lead: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(
+        sentence.strip() for excerpt in (summary, *lead) for sentence in SENTENCES.split(excerpt or "")
+        if sentence.strip() and sentence.strip().rstrip(".") != title.strip().rstrip(".")
+    ))
+
+
+def evidence_text(sentence: str) -> str:
+    return sentence if len(sentence) <= 210 else sentence[:207].rsplit(" ", 1)[0] + "…"
 
 
 def contextual_uses(cue: str, sentences: tuple[str, ...]):
@@ -111,11 +183,8 @@ def article_flags(title: str, summary: str, lead: tuple[str, ...], url: str) -> 
     except ValueError:
         path = ""
     metadata = f"{title}\n{summary}\n{re.sub(r'[_/-]+', ' ', path)}"
-    context = "\n".join(dict.fromkeys(
-        part.strip() for part in (summary, *lead)
-        if part and part.strip().rstrip(".") != title.strip().rstrip(".")
-    ))
-    sentences = tuple(SENTENCES.split(context))
+    sentences = article_excerpts(title, summary, lead)
+    context = "\n".join(sentences)
     flags = {}
     anonymous = [
         cue for cue in phrase_hits(metadata, ANONYMOUS)
@@ -138,10 +207,105 @@ def article_flags(title: str, summary: str, lead: tuple[str, ...], url: str) -> 
             cue for cue in phrase_hits(title, JUDGMENT)
             if any(not attributed for _, attributed in contextual_uses(cue, sentences))
         ]
-    for rule, matches in (("anonymous", anonymous), ("emotional", emotional), ("advocacy", advocacy), ("opinion", opinion)):
+    certainty = [
+        cue for cue in phrase_hits(metadata, CERTAINTY)
+        if any(not attributed and not phrase_hits(sentence, SUPPORTING_EVIDENCE)
+               for sentence, attributed in contextual_uses(cue, sentences))
+    ]
+    for rule, matches in (
+        ("anonymous", anonymous), ("emotional", emotional), ("advocacy", advocacy), ("opinion", opinion),
+        ("certainty", certainty),
+    ):
         if matches:
             flags[rule] = tuple(matches)
+    if PERCENT.search(metadata):
+        missing_context = []
+        for sentence in sentences:
+            if RELATIVE_CHANGE.search(sentence) and not BASELINE.search(context):
+                missing_context.append(f"No starting value found for the relative change · {evidence_text(sentence)}")
+                break
+        if phrase_hits(metadata, POLL) and not POLL_METHOD.search(context):
+            for sentence in sentences:
+                if PERCENT.search(sentence) and phrase_hits(sentence, POLL):
+                    missing_context.append(f"No poll methodology found in the available excerpt · {evidence_text(sentence)}")
+                    break
+        if missing_context:
+            flags["stat_context"] = tuple(missing_context)
     return flags
+
+
+def named_entities(text: str) -> set[str]:
+    return set(alias_hits(text, (*PEOPLE, *ENTITIES)))
+
+
+def same_claim(first: str, second: str) -> bool:
+    shared = features(first) & features(second)
+    return len(shared) >= 3 and (len(shared) >= 4 or any(word.startswith("@") for word in shared))
+
+
+def comparable_number(text: str) -> set[tuple[str, str]]:
+    figures = set()
+    for kind in ("Percentage", "Casualties", "Money"):
+        for match in FACT_RE[kind].finditer(text):
+            entry = match.group(0).replace(",", "").casefold()
+            if kind != "Money":
+                value = FACT_RE["Number"].search(entry).group()
+                if kind == "Casualties":
+                    outcome = "injured" if re.search(r"injured|wounded|פצועים|נפצעו", entry) else "killed"
+                    value = f"{value} {outcome}"
+                entry = value
+            figures.add((kind, entry))
+    return figures
+
+
+@lru_cache(maxsize=10000)
+def comparison_flags(entries: tuple[tuple[str, str, str, tuple[str, ...]], ...]) -> tuple[dict, ...]:
+    """Confirm a possible gap with evidence from a different outlet in the same story."""
+    contexts = [article_excerpts(title, summary, lead) for _, title, summary, lead in entries]
+    results = []
+    for index, (source, title, summary, _) in enumerate(entries):
+        flags = {}
+        sentences = contexts[index]
+        metadata = f"{title}\n{summary}"
+        if not sentences:
+            results.append(flags)
+            continue
+        for peer_index, (peer, _, _, _) in enumerate(entries):
+            if peer == source:
+                continue
+            for other in contexts[peer_index]:
+                if ("reply_gap" not in flags and phrase_hits(metadata, ALLEGATION)
+                        and phrase_hits(other, REPLY) and not any(phrase_hits(line, REPLY) for line in sentences)):
+                    for line in sentences:
+                        if (phrase_hits(line, ALLEGATION) and same_claim(line, other)
+                                and named_entities(line) & named_entities(other)):
+                            flags["reply_gap"] = (f"Response in {peer} · {evidence_text(other)}",)
+                            break
+                if ("caveat_gap" not in flags and comparable_number(metadata)
+                        and phrase_hits(other, QUALIFICATION)):
+                    for line in sentences:
+                        overlap = comparable_number(line) & comparable_number(other)
+                        if (overlap and same_claim(line, other)
+                                and not any(comparable_number(local) & overlap and phrase_hits(local, QUALIFICATION)
+                                            for local in sentences)):
+                            flags["caveat_gap"] = (f"Context in {peer} · {evidence_text(other)}",)
+                            break
+                if "agent_gap" not in flags:
+                    for passive, active in ACTION_PATTERNS:
+                        if not passive.search(metadata) or passive.search(other):
+                            continue
+                        action = active.search(other)
+                        if not action:
+                            continue
+                        subject = other[:action.start()].rsplit(",", 1)[-1]
+                        if not (named_entities(subject) or KNOWN_AGENT.search(subject)):
+                            continue
+                        if any(passive.search(line) and same_claim(line, other) for line in sentences):
+                            if not any(active.search(line) and (not passive.search(line) or re.search(r"\bby\b|על ידי", line))
+                                       for line in sentences):
+                                flags["agent_gap"] = (f"Actor named in {peer} · {evidence_text(other)}",)
+        results.append(flags)
+    return tuple(results)
 
 
 def one_sided_coverage(topic_leans: tuple[tuple[str, float | None], ...]) -> str | None:
@@ -162,5 +326,5 @@ def matches_filter(flags: dict, selection: str) -> bool:
     if selection == "all":
         return True
     if selection == "hide_high":
-        return len(flags) < 3
+        return len(flags.keys() & {"anonymous", "emotional", "advocacy", "opinion", "exclusion"}) < 3
     return selection in flags

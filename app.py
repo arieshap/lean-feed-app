@@ -28,7 +28,7 @@ from collector import (
 )
 from headlines import generate_factual_headline, plain, unpack_summary
 from local_feed import last_collection, load_articles, merge_articles, pending_count
-from media_radar import RULES, article_flags, has_counterpoint, matches_filter
+from media_radar import RULES, article_flags, comparison_flags, has_counterpoint, matches_filter
 from story_analysis import (
     article_language,
     cluster_stories,
@@ -577,10 +577,20 @@ def row_radar(row: dict) -> dict:
     return article_flags(row["title"], row["summary"], row["_lead_text"], row["url"] or "") if radar_enabled else {}
 
 
+def story_radar(members: tuple) -> tuple[dict, ...]:
+    if not radar_enabled or len(members) < 2:
+        return tuple(row_radar(row) for row in members)
+    entries = tuple(
+        (CHANNEL_LABELS[row["channel_name"]], row["title"], row["summary"], row["_lead_text"])
+        for row in members
+    )
+    return tuple({**row_radar(row), **gaps} for row, gaps in zip(members, comparison_flags(entries)))
+
+
 def cluster_radar(members: tuple, coverage: dict) -> dict:
     flags = dict(coverage)
-    for row in members:
-        for key, cues in row_radar(row).items():
+    for report in story_radar(members):
+        for key, cues in report.items():
             flags[key] = tuple(dict.fromkeys((*flags.get(key, ()), *cues)))
     return flags
 
@@ -588,8 +598,7 @@ def cluster_radar(members: tuple, coverage: dict) -> dict:
 def radar_breakdown(members: tuple) -> str:
     coverage = coverage_flag(members)
     items = []
-    for row in members:
-        flags = row_radar(row)
+    for row, flags in zip(members, story_radar(members)):
         items.append(
             f'<div>{channel_pill(row["channel_name"])} <span>{len(flags)} article flags</span>'
             f'{radar_evidence(flags)}</div>'
@@ -835,7 +844,7 @@ def render_story(members: tuple, ranked: dict, badge: str = "", *, view: str = "
     sources = f"<strong>Covered by {len(channels)} sources</strong> · {names}" if len(channels) > 1 else names
     indicator = '<span class="auto-headline" title="Headline drawn from article text">Auto-headline</span>' if rewritten else ""
     flags = cluster_radar(members, coverage_flag(members)) if radar_enabled else {}
-    radar = f'<span class="radar-score" title="Manipulation radar rules triggered">Radar {len(flags)}/5</span>' if flags else ""
+    radar = f'<span class="radar-score" title="Radar cues found in the available excerpts">Radar · {len(flags)}</span>' if flags else ""
     framing = framing_badge(framing_label_text)
     spans = framing_preview(reports, framing_label_text) if framing else ""
     markup = f"""
@@ -858,6 +867,12 @@ def render_story(members: tuple, ranked: dict, badge: str = "", *, view: str = "
     panel = card.expander(panel_label, key=f"details_{story_key}", on_change="rerun")
     if panel.open:
         panel.html(source_articles(members))
+        if radar_enabled and len(channels) >= 3:
+            missing = [CHANNEL_LABELS[channel] for channel in selected_channels
+                       if channel in observed_channels and channel not in channels]
+            if missing:
+                panel.caption("No matching story in the loaded feed · " + " • ".join(missing))
+                panel.caption("This comparison uses the selected outlets and time window. Unmatched stories may be covered elsewhere.")
         if len(channels) > 1:
             details, (score, reasons, _) = story_comparison(members)
             if score >= diff_threshold and reasons:
@@ -1042,7 +1057,12 @@ with st.sidebar:
         st.caption("Choose topics, tune the dials, or open Outlet Compare to inspect shared stories.")
         st.caption("Framing comes from matched Hebrew and English phrases. Nearby negation cancels a phrase’s directional weight.")
         st.caption("Source prior: ignored")
-        st.caption("The radar uses five wording and coverage cues inspired by Hanan Amiur’s הסדנה להנדסת תודעה.")
+        st.caption("The radar checks wording, sourcing, and context visible in the loaded excerpts. A gap marks what the feed could see.")
+        st.markdown(
+            "[Reuters reporting standards](https://reutersagency.com/about/standards-values/) · "
+            "[SPJ ethics](https://www.spj.org/spj-code-of-ethics/) · "
+            "[Statistics guidance](https://osr.statisticsauthority.gov.uk/guidance/regulatory-guidance-on-intelligent-transparency/pages/2/)"
+        )
         for hebrew, english, explanation in RULES.values():
             st.html(f'<p><strong>{isolated(hebrew)} · {html.escape(english)}</strong><br>{html.escape(explanation)}</p>')
 
@@ -1123,6 +1143,7 @@ def group_feed(scoped_rows: list) -> list:
 
 
 groups = group_feed(scope)
+observed_channels = {row["channel_name"] for row in scope}
 
 
 def story_id(members):
@@ -1150,10 +1171,11 @@ def rank_groups(weights, dial_targets, strict=False, *, newest=False, include_un
         matches = []
         leans = {topic: story_coordinate(story_framing(members, topic)) / 2 for topic in weights}
         coverage = coverage_flag(members) if radar_filter != "all" else {}
-        for row in members:
+        reports = story_radar(members) if radar_filter != "all" else ({},) * len(members)
+        for row, report in zip(members, reports):
             if not can_display(row):
                 continue
-            if radar_filter != "all" and not matches_filter({**row_radar(row), **coverage}, radar_filter):
+            if radar_filter != "all" and not matches_filter({**report, **coverage}, radar_filter):
                 continue
             ranked = rank_article(row, weights, dial_targets, leans, strict)
             if ranked:
@@ -1172,15 +1194,16 @@ def directional_picks(signed_targets, badge, count, reserved):
         if key in reserved:
             continue
         coverage = coverage_flag(members) if radar_filter != "all" else {}
+        reports = story_radar(members) if radar_filter != "all" else ({},) * len(members)
         leans = {topic: story_coordinate(story_framing(members, topic)) / 2 for topic in signed_targets}
         opposing_weights = {
             topic: active_weights[topic] for topic, target in signed_targets.items()
             if leans[topic] * target > 0
         }
-        for row in members:
+        for row, report in zip(members, reports):
             if not can_display(row):
                 continue
-            if radar_filter != "all" and not matches_filter({**row_radar(row), **coverage}, radar_filter):
+            if radar_filter != "all" and not matches_filter({**report, **coverage}, radar_filter):
                 continue
             match = rank_article(row, opposing_weights, signed_targets, leans)
             if match:
@@ -1272,7 +1295,7 @@ def render_outlet_compare():
             continue
         if radar_filter != "all":
             coverage = coverage_flag(members)
-            matches = [matches_filter({**row_radar(row), **coverage}, radar_filter) for row in members]
+            matches = [matches_filter({**report, **coverage}, radar_filter) for report in story_radar(members)]
             if not (all(matches) if radar_filter == "hide_high" else any(matches)):
                 continue
         topic = cluster_topic(members)

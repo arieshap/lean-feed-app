@@ -112,6 +112,7 @@ ACTION = re.compile(
     r"מאשים|מאשימ(?:ה|ים|ות)|האשימ[הו]|נחקר[וה]?|הושפע[וה]?|"
     r"הותיר[וה]?|מאריך|האריך|האריכה|הוארך|הוסיף|הוסיפה|מרחיב|הרחיב[וה]?|"
     r"קבע[וה]?|סייר[וה]?|פנה|פנתה|פנו|חוסל[וה]?|דיבר[וה]?|הסביר[וה]?|פינו|פינתה|פונו|חילצו|חולצו|"
+    r"ירש[וה]?|מכר[וה]?|קנ[הות]|ביטל[וה]?|"
     r"התקיים|התקיימה|התקיימו|השתייכ[וה]?|מתחיל(?:ה|ים|ות)?|החל[וה]?|"
     r"נתן|נתנה|נתנו|יקבל[וה]?|תתקבל|יוביל|תוביל|יובילו|יבנה|ייבנו|תבנה|יבנו))"
     r"(?!\w)",
@@ -123,7 +124,9 @@ ROLE = re.compile(
     r"הוועדה|בית המשפט|משרד הבריאות|משרד המשפטים|כוחות הביטחון|מפקד המשטרה|דובר צה[\"״]ל))(?!\w)",
     re.I,
 )
-OPENING_FRAGMENT = re.compile(r"^(?:and|but|which|וגם|אבל|כי)\b", re.I)
+OPENING_FRAGMENT = re.compile(
+    r"^(?:and|but|which|וגם|אבל|אלא|כי|שם|באותה עת|בשלב הזה)\b", re.I,
+)
 DEPENDENT_OPENING = re.compile(
     r"^(?:while|although|because|when|after|before|unless|if|בזמן ש|משום ש|לאחר ש|אחרי ש|כאשר|כשה|אם)\b",
     re.I,
@@ -163,6 +166,13 @@ BRIEFING_CUE = re.compile(
     r"^(?:the plan|the proposal|the bill|the deal|the decision|the project|"
     r"התוכנית|ההצעה|ההסכם|ההחלטה|הפרויקט|המתווה)\b", re.I,
 )
+AFTERTHOUGHT = re.compile(r"\s+[–—-]\s+|;|\.(?=\s)")
+VAGUE_PAYOFF = re.compile(r"\b(?:ביטל[וה]? (?:את )?הכו?ל|שינ[התוו] (?:את )?הכו?ל|changed everything)\b", re.I)
+IMPLIED_SUBJECT = re.compile(r"^(?P<verb>ירשה|ירש|מכרה|מכר|קנתה|קנה|זכתה|זכה)\s")
+PERSON_WORDS = {
+    "ירשה": "אישה", "מכרה": "אישה", "קנתה": "אישה", "זכתה": "אישה",
+    "ירש": "גבר", "מכר": "גבר", "קנה": "גבר", "זכה": "גבר",
+}
 
 
 def plain(value: str) -> str:
@@ -174,7 +184,10 @@ def is_teaser(title: str) -> bool:
 
 
 def needs_lead(title: str, summary: str, headline: str) -> bool:
-    return len(summary) < 120 or is_teaser(title) or is_teaser(summary) or not headline or not fact_values(headline)
+    return (
+        len(summary) < 120 or is_teaser(title) or is_teaser(summary)
+        or bool(VAGUE_PAYOFF.search(title)) or not headline or not fact_values(headline)
+    )
 
 
 def clean_clause(text: str) -> str:
@@ -291,6 +304,9 @@ def related_excerpt(headline: str, excerpt: str) -> bool:
     headline_qualifiers = {m.group().casefold() for m in QUALIFIER.finditer(headline)}
     if not headline_qualifiers <= {m.group().casefold() for m in QUALIFIER.finditer(excerpt)}:
         return False
+    excerpt_terms = features(excerpt)
+    if any(not features(part) & excerpt_terms for part in AFTERTHOUGHT.split(headline)[1:] if features(part)):
+        return False
     headline_action, excerpt_action = ACTION.search(headline), ACTION.search(excerpt)
     if not headline_action or not excerpt_action:
         return len(features(headline) & features(excerpt)) >= 3
@@ -320,7 +336,26 @@ def connected_detail(first: str, second: str) -> bool:
 
 def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[str, ...] = ()) -> str:
     """Return a source-grounded headline, or an empty string when evidence is insufficient."""
-    original = candidate(title) if not is_teaser(title) else None
+    source_title = clean_clause(title)
+    # Even when the outlet title is a fragment, a concrete amount, result, or
+    # date is part of the story. A fluent excerpt that drops it is a downgrade.
+    concrete_title = bool(
+        source_title and not is_teaser(title) and not INCOMPLETE.search(source_title)
+        and any(pattern.search(source_title) for kind, pattern in FACT_RE.items() if kind != "Number")
+    )
+    original = candidate(title)
+    if original and is_teaser(title) and original[0] == plain(title):
+        original = None
+    # Restore a subject only when the article supplies an unambiguous noun for
+    # the actor. Keep the original outcome, numbers, and mechanism intact.
+    if original and (implied := IMPLIED_SUBJECT.match(original[0])):
+        person = PERSON_WORDS[implied.group("verb")]
+        context = " ".join((summary, *lead_text))
+        other = "גבר" if person == "אישה" else "אישה"
+        if re.search(rf"\b(?:ה)?{person}\b", context) and not re.search(rf"\b(?:ה)?{other}\b", context):
+            restored = f"{person} {original[0]}"
+            if len(restored) <= HEADLINE_LIMIT:
+                original = (restored, original[1], original[2])
     summary_candidates = [found for sentence in clauses(summary) if (found := candidate(sentence))]
     if original and not summary_candidates and not lead_text:
         return original[0]
@@ -351,6 +386,8 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                                  or head_action(clause) != head_action(follow_up))):
                         clause = f"{clause}. {follow_up}"
                         facts += max(1, detail[2])
+                if concrete_title and not fact_values(source_title) <= fact_values(clause):
+                    continue
                 if original:
                     if not same_language or not related_excerpt(original[0], clause):
                         continue
@@ -360,7 +397,11 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                 options.append((
                     same_language, primary, structured, -order, facts, -priority, -len(clause), clause,
                 ))
-    return max(options)[-1] if options else original[0] if original else ""
+    if options:
+        return max(options)[-1]
+    if original:
+        return original[0]
+    return source_title if concrete_title and len(source_title) <= HEADLINE_LIMIT else ""
 
 
 def extract_lead(page: str) -> tuple[str, ...]:
