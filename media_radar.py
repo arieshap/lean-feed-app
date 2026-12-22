@@ -5,17 +5,17 @@ from functools import lru_cache
 from math import isfinite
 from urllib.parse import unquote, urlsplit
 
-from story_analysis import phrase_hits
+from story_analysis import QUOTE, phrase_hits, phrase_pattern
 
 
 RULES = {
     "anonymous": (
         "מקור אנונימי", "Anonymous Source",
-        "An attribution phrase appears without naming its source in that phrase.",
+        "The surrounding sentence attributes a claim to an unnamed source.",
     ),
     "emotional": (
         "מסגור רגשי", "Emotional / Demoralizing Framing",
-        "The original headline or excerpt contains a loaded or alarmist expression.",
+        "The excerpt uses loaded wording in the outlet’s own voice.",
     ),
     "advocacy": (
         "הדהוד קמפיין", "Campaign / Advocacy Echo",
@@ -23,7 +23,7 @@ RULES = {
     ),
     "opinion": (
         "פרשנות כחדשות", "Opinion-as-News",
-        "A question, superlative, or value judgment appears in a headline without an apparent opinion label.",
+        "A value judgment in the headline is supported by editorial wording in an excerpt with no opinion label.",
     ),
     "exclusion": (
         "סיקור חד־צדדי", "One-Sided Coverage",
@@ -76,35 +76,71 @@ OPINION_PATH = re.compile(
     re.IGNORECASE,
 )
 SENTENCES = re.compile(r"(?<=[.!?؟])\s+|[•\n]+")
+NEGATED = re.compile(r"\b(?:not|no|never|without|לא|אין|בלי|ללא)\b(?:\s+[\w'’-]+){0,3}\s*$", re.I)
+LITERAL_EVENT = re.compile(
+    r"\b(?:building|bridge|aircraft|plane|roof|wall|crane|earthquake|flood|landslide|"
+    r"מבנה|בניין|גשר|מטוס|גג|קיר|עגורן|רעידת אדמה|שיטפון)\b", re.I,
+)
+AMBIGUOUS_EMOTION = frozenset(
+    ("קריסה", "קרס", "התרסק", "התרסקות", "אסון", "collapse", "disaster", "catastrophe")
+)
+PROMOTIONAL_CLAIM = (
+    "groundbreaking", "breakthrough", "record-breaking", "unprecedented", "proves",
+    "new study finds", "new study shows", "מחקר חדש קובע", "פורצת דרך", "פורץ דרך", "חסר תקדים",
+)
+
+
+def contextual_uses(cue: str, sentences: tuple[str, ...]):
+    for sentence in sentences:
+        for match in phrase_pattern(cue).finditer(sentence):
+            if NEGATED.search(sentence[:match.start()]):
+                continue
+            quoted = any(quote.start() <= match.start(1) < quote.end() for quote in QUOTE.finditer(sentence))
+            yield sentence, quoted or bool(phrase_hits(sentence, ATTRIBUTED))
+
+
+def has_counterpoint(text: str) -> bool:
+    return bool(phrase_hits(text, COUNTERPOINT))
 
 
 @lru_cache(maxsize=6000)
 def article_flags(title: str, summary: str, lead: tuple[str, ...], url: str) -> dict[str, tuple[str, ...]]:
-    """Expose the matched original wording for each rule, even on rewritten cards."""
-    excerpts = tuple(dict.fromkeys(part.strip() for part in (title, summary, *lead) if part and part.strip()))
-    text = "\n".join(excerpts)
-    flags = {}
-    for name, phrases in (("anonymous", ANONYMOUS), ("emotional", EMOTIONAL)):
-        if matches := phrase_hits(text, phrases):
-            flags[name] = tuple(matches)
-
-    if not phrase_hits(text, COUNTERPOINT):
-        uncredited = set()
-        for sentence in SENTENCES.split(text):
-            if not phrase_hits(sentence, ATTRIBUTED):
-                uncredited.update(phrase_hits(sentence, ADVOCACY))
-        if uncredited:
-            flags["advocacy"] = tuple(sorted(uncredited, key=lambda value: (value.casefold(), value)))
-
+    """Use feed metadata to nominate cues and independent excerpts to verify them."""
     try:
         path = unquote(urlsplit(url).path)
     except ValueError:
         path = ""
-    if not (OPINION_PATH.search(path) or OPINION_LABEL.search(title) or OPINION_LABEL.search(summary)):
-        cues = phrase_hits(title, JUDGMENT)
-        cues.extend(mark for mark in ("?", "？") if mark in title)
-        if cues:
-            flags["opinion"] = tuple(cues)
+    metadata = f"{title}\n{summary}\n{re.sub(r'[_/-]+', ' ', path)}"
+    context = "\n".join(dict.fromkeys(
+        part.strip() for part in (summary, *lead)
+        if part and part.strip().rstrip(".") != title.strip().rstrip(".")
+    ))
+    sentences = tuple(SENTENCES.split(context))
+    flags = {}
+    anonymous = [
+        cue for cue in phrase_hits(metadata, ANONYMOUS)
+        if any(phrase_hits(sentence, ATTRIBUTED) for sentence, _ in contextual_uses(cue, sentences))
+    ]
+    emotional = [
+        cue for cue in phrase_hits(metadata, EMOTIONAL)
+        if any(not attributed and not (cue.casefold() in AMBIGUOUS_EMOTION and LITERAL_EVENT.search(sentence))
+               for sentence, attributed in contextual_uses(cue, sentences))
+    ]
+    advocacy = [
+        cue for cue in phrase_hits(metadata, ADVOCACY)
+        if not has_counterpoint(context)
+        and any(not attributed and phrase_hits(sentence, PROMOTIONAL_CLAIM)
+                for sentence, attributed in contextual_uses(cue, sentences))
+    ]
+    opinion = []
+    if not (OPINION_PATH.search(path) or any(OPINION_LABEL.search(part) for part in (title, summary, *lead))):
+        opinion = [
+            cue for cue in phrase_hits(title, JUDGMENT)
+            if any(not attributed for _, attributed in contextual_uses(cue, sentences))
+        ]
+    for rule, matches in (("anonymous", anonymous), ("emotional", emotional), ("advocacy", advocacy), ("opinion", opinion)):
+        if matches:
+            flags[rule] = tuple(matches)
     return flags
 
 

@@ -28,7 +28,7 @@ from collector import (
 )
 from headlines import generate_factual_headline, plain, unpack_summary
 from local_feed import last_collection, load_articles, merge_articles, pending_count
-from media_radar import RULES, article_flags, matches_filter
+from media_radar import RULES, article_flags, has_counterpoint, matches_filter
 from story_analysis import (
     article_language,
     cluster_stories,
@@ -564,8 +564,12 @@ def coverage_flag(members: tuple) -> dict:
     if any(score_value(row[field]) < RELEVANCE_THRESHOLD for row in members):
         return {}
     labels = {article_framing(row, topic).label for row in members}
-    if len(labels) == 1 and NEUTRAL_FRAMING not in labels:
-        return {"exclusion": (f"All excerpts use the same semantic framing · {labels.pop()}",)}
+    excerpts = [(row["summary"], *row["_lead_text"]) for row in members]
+    if (len(labels) == 1 and NEUTRAL_FRAMING not in labels
+            and all(any(part.strip() and part.strip() != row["title"].strip() for part in parts)
+                    for row, parts in zip(members, excerpts))
+            and not any(has_counterpoint(part) for parts in excerpts for part in parts)):
+        return {"exclusion": (f"Available excerpts emphasize {labels.pop()}. No counterpoint detected in the excerpts.",)}
     return {}
 
 

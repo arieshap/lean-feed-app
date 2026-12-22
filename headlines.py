@@ -71,7 +71,8 @@ ACTION = re.compile(
     r"cut|cuts|raised|raises|fell|falls|rose|rises|increased|increases|reduced|"
     r"kept|keeps|maintained|maintains|extends|extended|adds|added|expands|expanded|"
     r"released|releases|arrested|arrests|charged|injured|killed|struck|attacked|"
-    r"launched|suspended|resumed|resigned|appointed|met|agreed|reached|filed|"
+    r"evacuated|evacuates|rescued|rescues|relocated|relocates|"
+    r"launched|suspended|resumed|resigned|appointed|met|meets|agreed|reached|filed|"
     r"acquitted|convicted|signed|passed|delayed|canceled|cancelled|won|lost|"
     r"entered|enters|crossed|crosses|demanded|demands|backed|backs|urged|urges|called for|calls for|"
     r"appoints|picked|picks|nominated|nominates|tapped|taps|prepares|prepared|"
@@ -83,7 +84,7 @@ ACTION = re.compile(
     r"are expected to|investigates|investigated|tests|tested|examines|"
     r"warns|warned|expressed|visited|visits|held|holds|received|receives|admits|admitted|"
     r"seeks|sought|plans|planned|enlists|enlisted|joined|joins|deployed|deploys|"
-    r"to\s+(?:receive|meet|attend|hold|vote|visit|resign|lead|leave|return|send|take)\b|"
+    r"discussed|discusses|decided|decides|described|explained|explains|"
     r"will\s+\w+|was\s+\w+|were\s+\w+|has\s+\w+|have\s+\w+|is\s+\w+|are\s+\w+|"
     r"[וב]?(?:נהרגו?|נפצעו?|נעצרו?|הודיע[וה]?|מסר[וה]?|דיווח[וה]?|אישר[וה]?|אושר[וה]?|"
     r"החליט[וה]?|דחה|דחתה|דחו|נדח[התו]|התקבל[וה]?|הצביע[וה]?|הורה|הורתה|הורו|"
@@ -104,12 +105,15 @@ ACTION = re.compile(
     r"השמדנו|השמיד[וה]?|תקפנו|הותקף|פגע[וה]?|פגעה|חשפ[הו]|חשף|חושפ[ת]?|"
     r"חודש[וה]?|הופסק[וה]?|מופסק[ת]?|נסגרו|סוגר(?:ת|ים|ות)?|נאסר[וה]?|"
     r"הציג[וה]?|מציג(?:ת|ים|ות)?|הציע[וה]?|מציע(?:ה|ים|ות)?|המליצ[הו]|המליץ|"
-    r"צופ[הות]|צופים|צפוי(?:ה|ים|ות)?|מעל[הות]|מעלים|עלייה|עלו|ירידה|אמד[וה]?|"
+    r"צופ[הות]|צופים|צפוי(?:ה|ים|ות)?|מעל[הות]|מעלים|עלו|אמד[וה]?|"
     r"בוחנ(?:ת|ים|ות)|בוחן|בדק[וה]?|שוקל(?:ת|ים|ות)?|מתכננ(?:ת|ים|ות)|מתכנן|"
     r"מאיימ(?:ת|ים|ות)|מאיים|מעיד(?:ה|ים|ות)?|הושמע[וה]?|הושעה|הושעו|"
     r"דורש(?:ת|ים|ות)?|מגנה|מגנים|גינ[הוו]|התנגד[וה]?|מתריע(?:ה|ים|ות)?|"
     r"מאשים|מאשימ(?:ה|ים|ות)|האשימ[הו]|נחקר[וה]?|הושפע[וה]?|"
-    r"הותיר[וה]?|מאריך|האריך|האריכה|הוארך|הוסיף|הוסיפה|מרחיב|הרחיב[וה]?))"
+    r"הותיר[וה]?|מאריך|האריך|האריכה|הוארך|הוסיף|הוסיפה|מרחיב|הרחיב[וה]?|"
+    r"קבע[וה]?|סייר[וה]?|פנה|פנתה|פנו|חוסל[וה]?|דיבר[וה]?|הסביר[וה]?|פינו|פינתה|פונו|חילצו|חולצו|"
+    r"התקיים|התקיימה|התקיימו|השתייכ[וה]?|מתחיל(?:ה|ים|ות)?|החל[וה]?|"
+    r"נתן|נתנה|נתנו|יקבל[וה]?|תתקבל|יוביל|תוביל|יובילו|יבנה|ייבנו|תבנה|יבנו))"
     r"(?!\w)",
     re.I,
 )
@@ -119,18 +123,15 @@ ROLE = re.compile(
     r"הוועדה|בית המשפט|משרד הבריאות|משרד המשפטים|כוחות הביטחון|מפקד המשטרה|דובר צה[\"״]ל))(?!\w)",
     re.I,
 )
-EVENT = re.compile(
-    r"(?<!\w)(?:injuries|deaths|fire|arrests|conviction|verdict|decision|vote|election results|"
-    r"budget deficit|rate cut|rate hike|strike|ceasefire|agreement|closure|"
-    r"[וב]?(?:פצועים|הרוגים|מעצר|כתב אישום|אישום|הרשעה|זיכוי|פסק דין|החלטה|שריפה|שביתה|"
-    r"שיעור הריבית|העלאת ריבית|הפחתת ריבית|הסכם|הפסקת אש|תוצאות הבחירות|"
-    r"תקיפה|עיצומים|הפגנה|שיחה|פשיטה|פיצוץ|מינוי|חשד|הברחת נשק|שחרור))(?!\w)",
+OPENING_FRAGMENT = re.compile(r"^(?:and|but|which|וגם|אבל|כי)\b", re.I)
+DEPENDENT_OPENING = re.compile(
+    r"^(?:while|although|because|when|after|before|unless|if|בזמן ש|משום ש|לאחר ש|אחרי ש|כאשר|כשה|אם)\b",
     re.I,
 )
-OPENING_FRAGMENT = re.compile(r"^(?:and|but|while|although|because|which|when|וגם|אבל|כי)\b", re.I)
 TRAILING_VERB = re.compile(
     r"(?<!\w)(?:said|says|announced|reported|confirmed|revealed|launched|signed|plans|"
-    r"אמר|אמרה|הודיע|הודיעה|מסר|דיווח|הכריז|אישר|תקף|השליכו)$", re.I
+    r"approved|rejected|arrested|appointed|denied|ordered|filed|"
+    r"אמר|אמרה|הודיע|הודיעה|מסר|דיווח|הכריז|אישר|אישרה|תקף|השליכו)$", re.I
 )
 FOOTER = re.compile(
     r"\s+(?:the post\b|subscribe to our\b|follow us\b|לצפייה בתכני\b|עקבו אחרינו\b|"
@@ -142,7 +143,6 @@ UNSTRIPPED_HOOK = re.compile(
     r"what happened|what you need|here(?:['’]s| is)|you won['’]t believe)\b",
     re.I,
 )
-ATTRIBUTED_QUOTE = re.compile(r'^[^:?!]{3,65}:\s*["״“‘].+["״”’]$')
 FEED_PLACEHOLDER = re.compile(r"^(?:story details unavailable|פרטי הידיעה אינם זמינים|untitled)$", re.I)
 GENERIC_OUTCOME = re.compile(
     r"^(?:(?:a|the|its|an|new|major|important|significant)\s+)*"
@@ -150,6 +150,18 @@ GENERIC_OUTCOME = re.compile(
     r"^(?:על\s+)?(?:את\s+)?(?:שינויים?|צעדים?|התפתחות|החלטה|תוכנית|מתווה|עדכון)"
     r"(?:\s+(?:חדש(?:ה|ים|ות)?|משמעותי(?:ת|ים|ות)?|חשוב(?:ה|ים|ות)?))?$",
     re.I,
+)
+ELLIPTICAL_PASSIVE = re.compile(
+    r"\b(?:tapped|picked|selected|appointed|nominated|charged|accused|arrested|sentenced|injured|killed)\s+"
+    r"(?:for|to|as|by|with|in)\b", re.I,
+)
+HEBREW_NO_SUBJECT = re.compile(r"^(?:את|על|אל|של|לפי|בעניין|בגלל|בעקבות|מטעם)\b")
+UNSPECIFIED_ACTOR = re.compile(
+    r"^(?:there|someone|something|somebody|a source|גורם|משהו|מישהו)$", re.I,
+)
+BRIEFING_CUE = re.compile(
+    r"^(?:the plan|the proposal|the bill|the deal|the decision|the project|"
+    r"התוכנית|ההצעה|ההסכם|ההחלטה|הפרויקט|המתווה)\b", re.I,
 )
 
 
@@ -211,6 +223,43 @@ def fact_values(text: str) -> set[str]:
     return {match.group().replace(",", "") for match in FACT_RE["Number"].finditer(text)}
 
 
+def sentence_action(clause: str) -> re.Match[str] | None:
+    """Find a predicate with a readable subject, including Hebrew verb-first sentences."""
+    subject_start = 0
+    if DEPENDENT_OPENING.search(clause):
+        comma = clause.find(",")
+        if comma < 0:
+            return None
+        subject_start = comma + 1
+    hebrew = bool(HEBREW.search(clause))
+    for action in ACTION.finditer(clause, subject_start):
+        end = clause[action.end():].strip()
+        subject = clause[subject_start:action.start()].strip(" –—-")
+        if not subject:
+            # For example, “אושרה חלוקת הוועדות בכנסת” has a post-verbal subject.
+            if hebrew and end and not HEBREW_NO_SUBJECT.search(end):
+                return action
+            return None
+        if subject.endswith(":"):
+            # A named speaker can introduce a complete Hebrew verb-first statement.
+            if hebrew and end and (
+                action.group().endswith("נו") or not HEBREW_NO_SUBJECT.search(end)
+            ):
+                return action
+            continue
+        if UNSPECIFIED_ACTOR.fullmatch(subject):
+            continue
+        if not hebrew and ELLIPTICAL_PASSIVE.match(clause, action.start()):
+            continue
+        return action
+    return None
+
+
+def head_action(text: str) -> str:
+    action = sentence_action(text)
+    return action.group().casefold()[:3] if action else ""
+
+
 def candidate(text: str) -> tuple[str, bool, int] | None:
     clause = clean_clause(text)
     if not clause or len(clause.split()) < 3 or BOILERPLATE.search(clause):
@@ -221,23 +270,18 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
     clause = compact_clause(clause)
     if not clause:
         return None
-    action = ACTION.search(clause)
+    action = sentence_action(clause)
+    if not action or TRAILING_VERB.search(clause):
+        return None
     actors = set(alias_hits(clause, (*ENTITIES, *PEOPLE, *PLACES)))
     named = bool(actors or ROLE.search(clause) or ENGLISH_NAMES.search(clause))
     concrete = 2 * min(len(fact_values(clause)), 2)
     concrete += sum(bool(pattern.search(clause)) for kind, pattern in FACT_RE.items() if kind != "Number")
-    attributed = named and ATTRIBUTED_QUOTE.fullmatch(clause)
-    if TRAILING_VERB.search(clause):
-        return None
-    if not action and not attributed and not (EVENT.search(clause) and (named or concrete)):
-        return None
-    if action and action.end() == len(clause) and action.start() == 0:
-        return None
-    if action and GENERIC_OUTCOME.fullmatch(clause[action.end():].strip(" :")):
+    if GENERIC_OUTCOME.fullmatch(clause[action.end():].strip(" :")):
         return None
     # A short declarative sentence is a valid fallback even when its actor
     # isn't in the local entity vocabulary. Prefer a supported named actor.
-    return clause, bool(named and action), concrete + bool(actors)
+    return clause, named, concrete + bool(actors)
 
 
 def related_excerpt(headline: str, excerpt: str) -> bool:
@@ -259,25 +303,62 @@ def related_excerpt(headline: str, excerpt: str) -> bool:
     return bool(shared_object and (shared_subject or original_actor == excerpt_actor or len(shared_object) >= 2))
 
 
+def same_story_words(first: str, second: str) -> bool:
+    shared = features(first) & features(second)
+    return len(shared) >= 2 and (any(term.startswith("@") for term in shared) or len(shared) >= 3)
+
+
+def connected_detail(first: str, second: str) -> bool:
+    """Keep adjacent key points only when the second sentence refers back to the first."""
+    reference = BRIEFING_CUE.search(second)
+    if reference and features(reference.group()) & features(first):
+        return True
+    first_entities = alias_hits(first, (*ENTITIES, *PEOPLE))
+    second_entities = alias_hits(second, (*ENTITIES, *PEOPLE))
+    return bool(first_entities.keys() & second_entities.keys()) and same_story_words(first, second)
+
+
 def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[str, ...] = ()) -> str:
     """Return a source-grounded headline, or an empty string when evidence is insufficient."""
     original = candidate(title) if not is_teaser(title) else None
+    summary_candidates = [found for sentence in clauses(summary) if (found := candidate(sentence))]
+    if original and not summary_candidates and not lead_text:
+        return original[0]
     options = []
     hebrew = bool(HEBREW.search(title))
     for priority, source in enumerate(dict.fromkeys((summary, *lead_text, title))):
         text = str(source or "").strip()
         if BOILERPLATE.search(text):
             continue
-        for order, sentence in enumerate(clauses(text)):
+        sentences = tuple(clauses(text))
+        for order, sentence in enumerate(sentences):
             found = candidate(sentence)
             if found:
                 clause, structured, facts = found
                 same_language = bool(HEBREW.search(clause)) == hebrew
-                if original and (not same_language or facts <= original[2] or not related_excerpt(original[0], clause)):
-                    continue
-                primary = bool(original) or order == 0 or related_excerpt(title, clause)
+                related = same_story_words(title, clause)
+                # Scraped pages can put an unrelated next story in an <article> block.
+                if source not in (title, summary) and not related:
+                    if summary_candidates and not same_story_words(summary_candidates[0][0], clause):
+                        continue
+                    if not summary_candidates and (alias_hits(title, (*ENTITIES, *PEOPLE)) or ENGLISH_NAMES.search(title)):
+                        continue
+                if order + 1 < len(sentences) and (detail := candidate(sentences[order + 1])):
+                    follow_up = detail[0]
+                    if (len(clause) + len(follow_up) + 2 <= HEADLINE_LIMIT
+                            and connected_detail(clause, follow_up)
+                            and (fact_values(follow_up) - fact_values(clause)
+                                 or head_action(clause) != head_action(follow_up))):
+                        clause = f"{clause}. {follow_up}"
+                        facts += max(1, detail[2])
+                if original:
+                    if not same_language or not related_excerpt(original[0], clause):
+                        continue
+                    if facts <= original[2]:
+                        continue
+                primary = bool(original) or order == 0 or related
                 options.append((
-                    same_language, primary, facts - 2 * order, structured, -priority, -len(clause), clause,
+                    same_language, primary, structured, -order, facts, -priority, -len(clause), clause,
                 ))
     return max(options)[-1] if options else original[0] if original else ""
 
