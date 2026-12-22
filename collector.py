@@ -6,10 +6,13 @@ import html
 import json
 import os
 import re
+import sys
+import traceback
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
+from math import isfinite
 from typing import Any, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
@@ -34,7 +37,7 @@ from story_analysis import OUTLETS, phrase_pattern
 ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 DEFAULT_HEADERS = {
     "User-Agent": USER_AGENT,
@@ -75,6 +78,13 @@ RSS_CHANNELS = {
     "kikar_hashabbat": "https://a.kikar.co.il/v1/rss/articles/latest/rss2",
     "shakuf": "https://shakuf.co.il/feed",
     "the7eye": "https://www.the7eye.org.il/feed",
+}
+
+GOOGLE_NEWS_FALLBACKS = {
+    "channel_14": "https://news.google.com/rss/search?q=site:c14.co.il&hl=he&gl=IL&ceid=IL:he",
+    "israel_hayom": "https://news.google.com/rss/search?q=site:israelhayom.co.il&hl=he&gl=IL&ceid=IL:he",
+    "davar": "https://news.google.com/rss/search?q=site:davar1.co.il&hl=he&gl=IL&ceid=IL:he",
+    "the7eye": "https://news.google.com/rss/search?q=site:the7eye.org.il&hl=he&gl=IL&ceid=IL:he",
 }
 
 SCORE_KEYWORDS: dict[str, dict[str, float]] = {
@@ -539,23 +549,36 @@ async def enrich_items(
 
 
 async def fetch_rss(client: httpx.AsyncClient, channel: str, url: str) -> list[dict[str, Any]]:
-    response = await client.get(url, timeout=12)
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/rss+xml,application/atom+xml,application/xml,text/xml;q=0.9,text/html;q=0.8,*/*;q=0.7",
+    }
+    response = await client.get(url, headers=headers, timeout=12)
     if response.status_code in {502, 503, 504}:
         await asyncio.sleep(1)
-        response = await client.get(url, timeout=12)
+        response = await client.get(url, headers=headers, timeout=12)
     response.raise_for_status()
     feed = feedparser.parse(response.content)
     if feed.bozo and not feed.entries:
         raise RuntimeError(f"invalid RSS: {feed.bozo_exception}")
-    rows = [
-        {
-            "title": entry.get("title"),
-            "summary": entry.get("summary") or entry.get("description"),
-            "url": entry.get("link"),
+    google_news = url == GOOGLE_NEWS_FALLBACKS.get(channel)
+    rows = []
+    for entry in feed.entries:
+        title = entry.get("title") or ""
+        summary = entry.get("summary") or entry.get("description")
+        link = entry.get("link")
+        if google_news:
+            if not link or not link.startswith("https://"):
+                continue
+            publisher = entry.get("source", {}).get("title")
+            if publisher:
+                title = title.removesuffix(f" - {publisher}")
+            # Google typically repeats the headline with a publisher link in the description.
+            summary = title
+        rows.append({
+            "title": title, "summary": summary, "url": link,
             "published_at": entry.get("published") or entry.get("updated"),
-        }
-        for entry in feed.entries
-    ]
+        })
     return normalize_many(channel, rows, url)
 
 
@@ -698,15 +721,58 @@ async def with_fallback(
         reason = "primary returned no items"
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"
-    items = await fallback()
+    try:
+        items = await fallback()
+    except Exception as exc:
+        raise RuntimeError(f"Primary failed ({reason}). Fallback failed ({type(exc).__name__}: {exc}).") from exc
     return items, reason
 
 
-async def upsert_items(client: httpx.AsyncClient, items: list[dict[str, Any]]) -> int:
+def setting_value(name: str) -> str:
+    return os.getenv(name, "").strip(" \t\r\n\v\f\"'")
+
+
+def supabase_config() -> tuple[str, str] | None:
+    key = setting_value("SUPABASE_COLLECTOR_KEY") or setting_value("SUPABASE_SERVICE_ROLE_KEY")
+    if not key:
+        if any(os.getenv(name, "").strip() for name in ("SUPABASE_COLLECTOR_KEY", "SUPABASE_SERVICE_ROLE_KEY")):
+            raise ValueError("SUPABASE_COLLECTOR_KEY or SUPABASE_SERVICE_ROLE_KEY contains no key after trimming.")
+        return None
+    if any(not (33 <= ord(char) <= 126) or char in "\"'" for char in key):
+        raise ValueError("The Supabase collector key contains whitespace, quotes, or non-ASCII characters.")
+
+    url = setting_value("SUPABASE_URL").rstrip("/")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("SUPABASE_URL is malformed.") from exc
+    if (
+        parts.scheme not in {"http", "https"} or not parts.hostname
+        or parts.username is not None or parts.password is not None
+        or parts.path or parts.query or parts.fragment
+        or any(char.isspace() or ord(char) < 32 for char in url)
+        or port == 0
+    ):
+        raise ValueError("SUPABASE_URL must be the full project origin, such as https://project.supabase.co.")
+    return url, key
+
+
+def log_sync_traceback(context: str, exc: BaseException) -> None:
+    report = "".join(traceback.format_exception(exc))
+    secret_values = {
+        value for name in ("SUPABASE_URL", "SUPABASE_COLLECTOR_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_PUBLISHABLE_KEY")
+        for value in (os.getenv(name, ""), setting_value(name)) if value.strip()
+    }
+    for secret in sorted(secret_values, key=len, reverse=True):
+        report = report.replace(secret, "[redacted]").replace(repr(secret)[1:-1], "[redacted]")
+    print(f"{context}\n{report}", file=sys.stderr, end="")
+
+
+async def upsert_items(client: httpx.AsyncClient, items: list[dict[str, Any]], config: tuple[str, str]) -> int:
     if not items:
         return 0
-    supabase_url = os.environ["SUPABASE_URL"].rstrip("/")
-    key = os.environ["SUPABASE_COLLECTOR_KEY"].strip()
+    supabase_url, key = config
     headers = {
         "apikey": key,
         "User-Agent": "LeanFeedCollector/1.0",
@@ -716,13 +782,20 @@ async def upsert_items(client: httpx.AsyncClient, items: list[dict[str, Any]]) -
     }
     if not key.startswith("sb_secret_"):
         headers["Authorization"] = f"Bearer {key}"
-    response = await client.post(
-        f"{supabase_url}/rest/v1/channel_items",
-        params={"on_conflict": "url"},
-        headers=headers,
-        json=items,
-        follow_redirects=False,
-    )
+    try:
+        response = await client.post(
+            f"{supabase_url}/rest/v1/channel_items",
+            params={"on_conflict": "url"},
+            headers=headers,
+            json=items,
+            follow_redirects=False,
+        )
+    except ValueError as exc:
+        for index, item in enumerate(items, start=1):
+            fields = [field for field, value in item.items() if isinstance(value, float) and not isfinite(value)]
+            if fields:
+                exc.add_note(f"Non-finite JSON number in batch row {index}, field(s): {', '.join(fields)}")
+        raise
     if not response.is_success:
         if response.status_code == 403:
             try:
@@ -737,10 +810,10 @@ async def upsert_items(client: httpx.AsyncClient, items: list[dict[str, Any]]) -
     return len(items)
 
 
-async def backfill_existing_scores(client: httpx.AsyncClient) -> int:
-    """Recompute relevance and blended lean for every existing channel_items row."""
-    supabase_url = os.environ["SUPABASE_URL"].rstrip("/")
-    key = os.environ["SUPABASE_PUBLISHABLE_KEY"]
+async def backfill_existing_scores(client: httpx.AsyncClient, config: tuple[str, str]) -> int:
+    """Recompute relevance and content framing for every existing channel_items row."""
+    supabase_url, _ = config
+    key = setting_value("SUPABASE_PUBLISHABLE_KEY")
     headers = {"apikey": key, "Authorization": f"Bearer {key}", "Accept": "application/json"}
     existing: list[dict[str, Any]] = []
     page_size = 1_000
@@ -755,6 +828,7 @@ async def backfill_existing_scores(client: httpx.AsyncClient) -> int:
                 "order": "id.asc",
             },
             headers=headers,
+            follow_redirects=False,
         )
         response.raise_for_status()
         page = response.json()
@@ -777,7 +851,7 @@ async def backfill_existing_scores(client: httpx.AsyncClient) -> int:
             **content_metrics(title, summary),
         })
     for start in range(0, len(rescored), 100):
-        await upsert_items(client, rescored[start : start + 100])
+        await upsert_items(client, rescored[start : start + 100], config)
     return len(rescored)
 
 
@@ -804,7 +878,7 @@ async def process_channel(
     return result
 
 
-async def sync_saved_articles(client: httpx.AsyncClient, results: list[ChannelResult]) -> None:
+async def sync_saved_articles(client: httpx.AsyncClient, results: list[ChannelResult], config: tuple[str, str]) -> None:
     by_channel = defaultdict(list)
     for channel, url, payload in await asyncio.to_thread(pending_articles):
         by_channel[channel].append((url, payload))
@@ -814,9 +888,11 @@ async def sync_saved_articles(client: httpx.AsyncClient, results: list[ChannelRe
         for start in range(0, len(articles), 100):
             batch = articles[start : start + 100]
             try:
-                result.upserted += await upsert_items(client, [json.loads(payload) for _, payload in batch])
+                result.upserted += await upsert_items(client, [json.loads(payload) for _, payload in batch], config)
                 await asyncio.to_thread(mark_synced, batch)
             except (RuntimeError, httpx.HTTPError, ValueError, OSError) as exc:
+                if isinstance(exc, ValueError):
+                    log_sync_traceback(f"Cloud sync ValueError for {result.channel}, rows {start + 1}–{start + len(batch)}", exc)
                 error = f"Cloud sync: {exc}" if isinstance(exc, RuntimeError) else f"Cloud sync: {type(exc).__name__}"
                 result.error = f"{result.error}; {error}" if result.error else error
                 break
@@ -825,9 +901,12 @@ async def sync_saved_articles(client: httpx.AsyncClient, results: list[ChannelRe
 
 
 async def main() -> int:
-    sync_requested = bool(os.getenv("SUPABASE_COLLECTOR_KEY", "").strip())
-    sync_to_supabase = sync_requested and bool(os.getenv("SUPABASE_URL", "").strip())
-    print("STORAGE: Supabase + local cache" if sync_to_supabase else "STORAGE: local cache")
+    try:
+        config = supabase_config()
+    except ValueError as exc:
+        log_sync_traceback("Supabase writer configuration error", exc)
+        return 1
+    print("STORAGE: Supabase + local cache" if config else "STORAGE: local cache")
     backfilled, backfill_error = 0, None
     sync_error = None
 
@@ -840,6 +919,11 @@ async def main() -> int:
             channel: (lambda channel=channel, url=url: fetch_rss(client, channel, url))
             for channel, url in RSS_CHANNELS.items()
         }
+        for channel in GOOGLE_NEWS_FALLBACKS:
+            jobs[channel] = lambda channel=channel: with_fallback(
+                lambda: fetch_rss(client, channel, RSS_CHANNELS[channel]),
+                lambda: fetch_rss(client, channel, GOOGLE_NEWS_FALLBACKS[channel]),
+            )
         jobs["times_of_israel"] = lambda: with_fallback(
             lambda: fetch_rss(client, "times_of_israel", RSS_CHANNELS["times_of_israel"]),
             lambda: fetch_rss(
@@ -870,16 +954,20 @@ async def main() -> int:
         results = await asyncio.gather(
             *(process_channel(channel, fetcher, client, lead_slots) for channel, fetcher in jobs.items())
         )
-        if sync_to_supabase:
+        if config:
             try:
-                await sync_saved_articles(client, results)
+                await sync_saved_articles(client, results, config)
             except Exception as exc:
+                if isinstance(exc, ValueError):
+                    log_sync_traceback("Cloud sync queue error", exc)
                 sync_error = f"Local sync queue could not be read or updated ({type(exc).__name__})."
-        if any(result.upserted for result in results) and os.getenv("SUPABASE_PUBLISHABLE_KEY"):
+        if config and any(result.upserted for result in results) and setting_value("SUPABASE_PUBLISHABLE_KEY"):
             try:
-                backfilled = await backfill_existing_scores(client)
+                backfilled = await backfill_existing_scores(client, config)
             except Exception as exc:
-                backfill_error = f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, ValueError):
+                    log_sync_traceback("Cloud score backfill error", exc)
+                backfill_error = type(exc).__name__
 
     total = sum(result.upserted for result in results)
     for result in results:
@@ -900,11 +988,9 @@ async def main() -> int:
         print(f"BACKFILL: rescored={backfilled} existing rows")
     if sync_error:
         print(f"CLOUD SYNC: {sync_error}")
-    if not sync_requested:
+    if not config:
         print("CLOUD SYNC: local mode. Saved articles will upload when a private writer is configured.")
-    elif not sync_to_supabase:
-        print("Supabase sync needs SUPABASE_URL.")
-    if all(not result.error for result in results) and not (sync_error or backfill_error) and (sync_to_supabase or not sync_requested):
+    if all(not result.error for result in results) and not (sync_error or backfill_error):
         return 0
     return 2 if saved or total or backfilled else 1
 
