@@ -911,6 +911,17 @@ st.session_state.setdefault("sort_mode", "Newest")
 
 local_sync_enabled = bool(setting("SUPABASE_COLLECTOR_KEY"))
 
+masthead = st.empty()
+masthead.html('<header class="bass-masthead"><h1 class="hero-title">Bassline</h1></header>')
+refresh_clicked = st.button(
+    "Refresh sources" if local_sync_enabled else "Refresh feed",
+    key="refresh_sources",
+    icon=":material/refresh:",
+)
+if refresh_clicked and local_sync_enabled:
+    with st.spinner("Refreshing sources…"):
+        st.session_state["refresh_result"] = run_collector()
+
 with st.sidebar:
     st.header("Your mix")
     view = st.radio(
@@ -918,11 +929,6 @@ with st.sidebar:
         key="editorial_view",
     )
     if local_sync_enabled:
-        if st.button("Refresh sources", key="refresh_sources", type="primary", width="stretch"):
-            status = st.empty()
-            status.caption("Refreshing sources…")
-            st.session_state["refresh_result"] = run_collector()
-            status.empty()
         last_collected = read_last_synced()
         if last_collected:
             st.caption(last_collected.strftime("Last collected %d %b at %H:%M %Z"))
@@ -1028,8 +1034,6 @@ with st.sidebar:
         for hebrew, english, explanation in RULES.values():
             st.html(f'<p><strong>{isolated(hebrew)} · {html.escape(english)}</strong><br>{html.escape(explanation)}</p>')
 
-masthead = st.empty()
-masthead.html('<header class="bass-masthead"><h1 class="hero-title">Bassline</h1></header>')
 if not radar_enabled:
     radar_filter = "all"
 mix_summary = st.sidebar.empty()
@@ -1053,6 +1057,9 @@ if local_sync_enabled:
     except (sqlite3.Error, ValueError):
         st.sidebar.warning("The local article cache could not be read.")
 
+refreshing_feed = refresh_clicked and not local_sync_enabled
+if refreshing_feed:
+    load_channel_items.clear(query_limit, selected_channels)
 try:
     remote_articles = load_channel_items(query_limit, selected_channels)
 except SupabaseQueryError as exc:
@@ -1062,6 +1069,9 @@ except SupabaseQueryError as exc:
         st.stop()
     remote_articles = []
     st.sidebar.warning("Supabase is unavailable. Showing the local feed.")
+else:
+    if refreshing_feed:
+        st.toast("Feed refreshed.")
 
 rows = merge_articles(remote_articles, local_articles, query_limit)
 
