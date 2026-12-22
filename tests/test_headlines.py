@@ -156,3 +156,32 @@ def test_extracts_article_outcome_and_ignores_recommendation_articles():
     lead = extract_lead(page)
     assert len(lead) == 6 and result in lead
     assert not any("surfing" in paragraph for paragraph in lead)
+
+
+def test_tour_headline_names_liberman_and_keeps_the_briefing():
+    title = 'בזמן שהוא מ"מ ראש הממשלה: ליברמן בעזה; "לחמאס אין עתיד ברצועה"'
+    summary = 'שר הביטחון קיבל סקירה מבצעית על פירוק נשק חמאס • הנחה את הרמטכ"ל להיערך לתרחיש כישלון'
+    lead = (
+        'שר הביטחון וממלא מקום ראש הממשלה, אביגדור ליברמן, קיים היום (שלישי) סיור ברצועת עזה, '
+        'יחד עם הרמטכ"ל רא"ל אייל זמיר ומפקדים נוספים. הסיור התקיים בזמן שראש הממשלה גדי איזנקוט '
+        'שוהה בדרכו לוושינגטון, שם הוא צפוי להיפגש עם נשיא ארצות הברית דונלד טראמפ.'
+    )
+    assert generate_factual_headline(title, summary, (lead,)) == (
+        'שר הביטחון אביגדור ליברמן סייר ברצועת עזה וקיבל סקירה מבצעית על פירוק נשק חמאס '
+        'והנחה את הרמטכ"ל להיערך לתרחיש כישלון'
+    )
+
+
+def test_arrest_headline_describes_the_arrest_not_the_geography_aside():
+    title = "שוב מעצר: אברך עריק הוסגר למשטרה הצבאית בדרום הארץ"
+    summary = "משטרת התנועה עיכבה את האברך סמוך למושב בית עזרא • ארגוני הסיוע מעניקים סיוע משפטי וליווי למשפחה"
+    lead = (
+        "בשעה האחרונה (שלישי) הוסגר אברך בן תורה, הרב בניהו ב', לידי המשטרה הצבאית, "
+        "לאחר שעוכב על ידי משטרת התנועה בסמיכות למושב בית עזרא שבדרום הארץ.",
+        "כך נמסר הצהריים מטעם 'צבע שחור', המפעיל מערך התרעות על מעצרי בני ישיבות ברחבי הארץ, "
+        "מושב בית עזרא נמצא קרוב לערים אשדוד ואשקלון.",
+    )
+    headline = generate_factual_headline(title, summary, lead)
+    assert "הוסגר" in headline and "למשטרה הצבאית" in headline
+    assert "בית עזרא" in headline
+    assert "נמצא קרוב" not in headline

@@ -116,7 +116,7 @@ ACTION = re.compile(
     r"קבע[וה]?|סייר[וה]?|פנה|פנתה|פנו|חוסל[וה]?|דיבר[וה]?|הסביר[וה]?|פינו|פינתה|פונו|חילצו|חולצו|"
     r"ירש[וה]?|מכר[וה]?|קנ[הות]|ביטל[וה]?|קבע[וה]?|נקבע[וה]?|תפס[וה]?|החרימ[הו]|החרים|"
     r"הזהיר(?:ה|ו)?|מזהיר(?:ה|ים|ות)?|חשפ[הו]|התריע[וה]?|עדכן|עדכנה|עדכנו|מעדכנ(?:ת|ים|ות)|מעדכן|קיים|קיימה|"
-    r"נרשמ[הו]|נרשם|"
+    r"נרשמ[הו]|נרשם|הוסגר[וה]?|עוכב[וה]?|הנח[התוו]|"
     r"התקיים|התקיימה|התקיימו|השתייכ[וה]?|מתחיל(?:ה|ים|ות)?|החל[וה]?|"
     r"נתן|נתנה|נתנו|יקבל[וה]?|תתקבל|יוביל|תוביל|יובילו|יבנה|ייבנו|תבנה|יבנו))"
     r"(?!\w)",
@@ -205,6 +205,14 @@ ESTATE_SHARES = re.compile(
     r"הבת תקבל (\d{1,2})% מהרכוש,? (?:ואילו )?כל אחד משני אחיה יקבל (\d{1,2})%"
 )
 COURT_COSTS = re.compile(r"חויבה הבת לשלם לאחיה הוצאות משפט בסך ([\d,.]+(?: אלף| מיליון)? שקל)")
+HEBREW_DAY_ASIDE = re.compile(r"(?:\bהיום|^בשעה האחרונה)\s*\((?:ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)\)\s*")
+BACK_REFERENCE = re.compile(r"^(?:הסיור|האירוע|התקרית|השיחה|הפגישה|the visit|the tour|the incident)\b", re.I)
+NEWSFLASH_LABEL = re.compile(r"^שוב מעצר:\s*")
+HEBREW_TOUR = re.compile(
+    r"^(?P<role>שר [א-ת ]+?)(?: וממלא מקום ראש הממשלה)?, (?P<name>[א-ת][א-ת'׳ -]+), "
+    r"קיים (?:היום )?סיור (?P<place>[א-ת][א-ת ]+)(?:,| יחד עם |$)"
+)
+REPORTING_PRELUDE = re.compile(r"^(?:כך\s+)?נמסר\b[^:]{0,80}\bמטעם\b")
 OUTCOME = re.compile(
     r"\b(?:the court (?:ruled|ordered|awarded)|the vote passed|the bill passed|"
     r"בפסק הדין נקבע|בית המשפט (?:קבע|חייב|הורה)|אושרה סופית|אושר סופית|ההצעה אושרה)\b", re.I,
@@ -227,7 +235,9 @@ def needs_lead(title: str, summary: str, headline: str) -> bool:
 
 
 def clean_clause(text: str) -> str:
-    text = OUTLET_PREFIX.sub("", plain(text))
+    text = NEWSFLASH_LABEL.sub("", OUTLET_PREFIX.sub("", plain(text)))
+    text = HEBREW_DAY_ASIDE.sub("", text)
+    text = re.sub(r"\s+([,;])", r"\1", text)
     while (trimmed := INTRO.sub("", text)) != text:
         text = trimmed
     # Avoid altering material inside a direct quotation.
@@ -239,6 +249,8 @@ def clean_clause(text: str) -> str:
         text = re.sub(r"\badmitted\b(?=\s)", "said", text, flags=re.I)
         text = PARENTHETICAL.sub(" ", text)
         text = WORDY.sub("", text)
+        text = text.replace("לידי המשטרה", "למשטרה").replace("על ידי משטרת", "בידי משטרת")
+        text = text.replace("בסמיכות למושב ", "ליד מושב ")
     text = SECTION_TAG.sub("", text)
     return text.strip(" \t:;,.–—-") if not text.endswith(("...", "…")) else text
 
@@ -351,6 +363,10 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
             or INCOMPLETE.search(clause) or UNRESOLVED.search(clause) or OPENING_FRAGMENT.search(clause)
             or len(BARE_QUOTE.findall(clause)) % 2):
         return None
+    if BACK_REFERENCE.search(clause):
+        return None
+    if REPORTING_PRELUDE.search(clause) and not re.search(r"\bכי\b|:", clause):
+        return None
     clause = compact_clause(clause)
     if not clause:
         return None
@@ -361,6 +377,7 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
     named = bool(actors or ROLE.search(clause) or ENGLISH_NAMES.search(clause))
     concrete = 2 * min(len(fact_values(clause)), 2)
     concrete += sum(bool(pattern.search(clause)) for kind, pattern in FACT_RE.items() if kind != "Number")
+    concrete += bool(re.search(r"\b(?:הרב|מושב) [א-ת][א-ת '׳-]{2,30}", clause))
     if GENERIC_OUTCOME.fullmatch(clause[action.end():].strip(" :")):
         return None
     # A short declarative sentence is a valid fallback even when its actor
@@ -443,6 +460,33 @@ def resolve_estate_headline(original: str, summary: str, leads: tuple[str, ...])
     return ""
 
 
+def summarize_tour(title: str, summary: str, leads: tuple[str, ...]) -> str:
+    """Keep the visiting official and the briefing together when both are stated."""
+    title_people = alias_hits(title, PEOPLE)
+    if not title_people:
+        return ""
+    briefings = tuple(clauses(summary))
+    if not briefings:
+        return ""
+    for paragraph in leads:
+        first = next(clauses(paragraph), "")
+        match = HEBREW_TOUR.search(clean_clause(first))
+        if not match or not title_people.keys() & alias_hits(match["name"], PEOPLE).keys():
+            continue
+        role = match["role"]
+        briefing = clean_clause(briefings[0]).removeprefix(role + " ")
+        if not briefing.startswith("קיבל סקירה"):
+            continue
+        result = f'{role} {match["name"]} סייר {match["place"].strip()} ו{briefing}'
+        if len(briefings) > 1:
+            directive = clean_clause(briefings[1])
+            if directive.startswith("הנחה את") and len(result) + len(directive) + 2 <= HEADLINE_LIMIT:
+                result += f" ו{directive}"
+        if len(result) <= HEADLINE_LIMIT:
+            return result
+    return ""
+
+
 def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[str, ...] = ()) -> str:
     """Return a source-grounded headline, or an empty string when evidence is insufficient."""
     source_title = clean_clause(title)
@@ -467,11 +511,14 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                 original = (restored, original[1], original[2])
     if original and (resolved := resolve_estate_headline(original[0], summary, lead_text)):
         return resolved
+    if lead_text and (tour := summarize_tour(source_title, summary, lead_text)):
+        return tour
     summary_candidates = [found for sentence in clauses(summary) if (found := candidate(sentence))]
     if original and not summary_candidates and not lead_text:
         return original[0]
     options = []
     hebrew = bool(HEBREW.search(title))
+    title_people = alias_hits(source_title, PEOPLE)
     action = ACTION.search(source_title)
     generic_title = bool(GENERIC_TEASER.fullmatch(plain(title)) or (
         action and GENERIC_OUTCOME.fullmatch(source_title[action.end():].strip(" :"))
@@ -487,6 +534,8 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                 clause, structured, facts = found
                 same_language = bool(HEBREW.search(clause)) == hebrew
                 related = supports_headline(source_title, clause)
+                if title_people and not (title_people.keys() & alias_hits(clause, PEOPLE).keys()):
+                    continue
                 # Scraped pages can put an unrelated next story in an <article> block.
                 if source not in (title, summary) and not (
                     related or supports_headline(summary, clause) or (generic_title and not summary and order == 0)
