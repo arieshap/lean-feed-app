@@ -1,6 +1,27 @@
 from headlines import extract_lead, generate_factual_headline, needs_lead
 
 
+def test_extra_numbers_cannot_swap_the_actor_or_append_another_event():
+    title = "Haifa approved a housing project near the port"
+    assert generate_factual_headline(title, "Ashdod approved a housing project near the port for 300 residents.") == title
+    assert generate_factual_headline(title, title + ". Haifa police arrested 12 protesters near the port.") == title
+
+
+def test_article_context_is_required_for_a_teaser_replacement():
+    assert not generate_factual_headline("What happened to the airport expansion?", "Police arrested two suspects in Tel Aviv.")
+
+
+def test_removes_video_prompt_without_changing_the_report():
+    assert generate_factual_headline("המשטרה עצרה שלושה חשודים בחיפה | צפו") == "המשטרה עצרה שלושה חשודים בחיפה"
+
+
+def test_removes_an_emotional_kicker_but_preserves_speaker_and_quotation():
+    assert generate_factual_headline("לילה של אימה: שני בני אדם נפצעו בחיפה") == "שני בני אדם נפצעו בחיפה"
+    assert generate_factual_headline('Cohen blasts Levy: "The budget is too high"') == (
+        'Cohen criticizes Levy: "The budget is too high"'
+    )
+
+
 def test_vague_summary_yields_to_named_actor_action_and_count():
     title = "The government announced major changes"
     lead = "Jerusalem approved a plan to build 1,200 homes in the city’s east."

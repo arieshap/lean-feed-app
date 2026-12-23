@@ -11,6 +11,7 @@ from story_analysis import ENGLISH_NAMES, ENTITIES, FACT_RE, HEBREW, PEOPLE, PLA
 
 
 HEADLINE_LIMIT = 175
+PREFERRED_LENGTH = 110
 METADATA_PREFIX = "[lean-feed:headline:v1]"
 OUTLET_PREFIX = re.compile(
     r"^(?:ynet|n12|mako|kan\s*11|kan news|reshet\s*13|channel\s*14|times of israel|"
@@ -71,14 +72,14 @@ ACTION = re.compile(
     r"approved|approves|rejected|rejects|voted|ordered|blocked|opened|opens|closed|"
     r"cut|cuts|raised|raises|fell|falls|rose|rises|increased|increases|reduced|"
     r"kept|keeps|maintained|maintains|extends|extended|adds|added|expands|expanded|"
-    r"released|releases|arrested|arrests|charged|injured|killed|struck|attacked|"
+    r"intercepted|intercepts|released|releases|arrested|arrests|charged|injured|killed|struck|attacked|"
     r"evacuated|evacuates|rescued|rescues|relocated|relocates|seized|seizes?|confiscated|confiscates|"
     r"launched|suspended|resumed|resigned|appointed|met|meets|agreed|reached|filed|"
     r"acquitted|convicted|signed|passed|delayed|canceled|cancelled|won|lost|"
     r"entered|enters|crossed|crosses|demanded|demands|backed|backs|urged|urges|called for|calls for|"
     r"appoints|picked|picks|nominated|nominates|tapped|taps|prepares|prepared|"
     r"revealed|reveals|discovered|discovers|found|finds|uncovered|uncover|"
-    r"condemns?|condemned|sentenced|sentences|rules|ruled|orders|upholds|upheld|"
+    r"criticizes|condemns?|condemned|sentenced|sentences|rules|ruled|orders|upholds|upheld|"
     r"blocks|restores|restored|lets?|allowed|allows|agrees|rejects|refuses|refused|"
     r"accused|accuses|opposes|opposed|forecasts|projects|expects|estimates|"
     r"adopts|adopted|halts|halted|pauses|paused|threatens|threatened|strikes|"
@@ -118,6 +119,9 @@ ACTION = re.compile(
     r"הזהיר(?:ה|ו)?|מזהיר(?:ה|ים|ות)?|חשפ[הו]|התריע[וה]?|עדכן|עדכנה|עדכנו|מעדכנ(?:ת|ים|ות)|מעדכן|קיים|קיימה|"
     r"נרשמ[הו]|נרשם|הוסגר[וה]?|עוכב[וה]?|הנח[התוו]|"
     r"התקיים|התקיימה|התקיימו|השתייכ[וה]?|מתחיל(?:ה|ים|ות)?|החל[וה]?|"
+    r"איתר[וה]?|אותר[וה]?|נתפס[וה]?|פשט[וה]?|פינ[וה]|פונ[וה]|חילצ[וה]|חילץ|"
+    r"גרמ[וה]|גרם|התנגש[וה]?|נפגע[וה]?|ירה|ירו|זרק[וה]?|נבדק[וה]?|"
+    r"המריא[וה]?|נחת[וה]?|האריך|האריכ[וה]|הציל[וה]?|ניצל[וה]?|"
     r"נתן|נתנה|נתנו|יקבל[וה]?|תתקבל|יוביל|תוביל|יובילו|יבנה|ייבנו|תבנה|יבנו))"
     r"(?!\w)",
     re.I,
@@ -130,7 +134,8 @@ ROLE = re.compile(
 )
 OPENING_FRAGMENT = re.compile(
     r"^(?:and|but|which|how|why|what|who|וגם|אבל|אלא|כי|שם|מה|איך|מדוע|למה|האם|"
-    r"באותה עת|בשלב הזה|במקביל|בהמשך לכך)\b", re.I,
+    r"באותה עת|בשלב הזה|במקביל|בהמשך לכך|בעקבות כך|בתוך כך|בתגובה לכך|"
+    r"האחרון|לדבריו|לדבריה|עוד אמר|כזכור|meanwhile|previously|in response to this)\b", re.I,
 )
 DEPENDENT_OPENING = re.compile(
     r"^(?:while|although|because|when|after|before|unless|if|בזמן ש|משום ש|לאחר ש|אחרי ש|כאשר|כשה|אם)\b",
@@ -236,6 +241,17 @@ def needs_lead(title: str, summary: str, headline: str) -> bool:
 
 def clean_clause(text: str) -> str:
     text = NEWSFLASH_LABEL.sub("", OUTLET_PREFIX.sub("", plain(text)))
+    # Only remove a promotional kicker when a complete report follows it.
+    kicker, separator, report = text.partition(": ")
+    if (separator and len(kicker.split()) <= 7 and not QUALIFIER.search(kicker)
+            and not fact_values(kicker) and not alias_hits(kicker, PEOPLE)
+            and re.search(r"\b(?:האימה|אימה|הלם|בהלה|טלטלה|סערת ענק|מחדל ענק|chaos|horror|outrage)\b", kicker, re.I)
+            and sentence_action(report)):
+        text = report
+    text = re.sub(r"^([A-Z][\w’'-]*(?: [A-Z][\w’'-]*){0,3}) (?:slams|blasts|lashes out at) ",
+                  r"\1 criticizes ", text)
+    text = re.sub(r"\s*(?:\||•)\s*(?:צפו|תיעוד|וידאו|פרסום ראשון|watch|video)\s*$", "", text, flags=re.I)
+    text = re.sub(r"\s+\(חדשות [א-ת ]+\)$", "", text)
     text = HEBREW_DAY_ASIDE.sub("", text)
     text = re.sub(r"\s+([,;])", r"\1", text)
     while (trimmed := INTRO.sub("", text)) != text:
@@ -363,7 +379,7 @@ def candidate(text: str) -> tuple[str, bool, int] | None:
             or INCOMPLETE.search(clause) or UNRESOLVED.search(clause) or OPENING_FRAGMENT.search(clause)
             or len(BARE_QUOTE.findall(clause)) % 2):
         return None
-    if BACK_REFERENCE.search(clause):
+    if BACK_REFERENCE.search(clause) or re.search(r"https?://|(?:^|\s)@\w+", clause):
         return None
     if REPORTING_PRELUDE.search(clause) and not re.search(r"\bכי\b|:", clause):
         return None
@@ -404,7 +420,10 @@ def related_excerpt(headline: str, excerpt: str) -> bool:
     excerpt_actor = excerpt[:excerpt_action.start()].strip().casefold()
     shared_subject = story_terms(original_actor) & story_terms(excerpt_actor)
     shared_object = story_terms(headline[headline_action.end():]) & story_terms(excerpt[excerpt_action.end():])
-    return bool(shared_object and (shared_subject or original_actor == excerpt_actor or len(shared_object) >= 2))
+    named_city = original_actor in {"the city", "העירייה"} and alias_hits(excerpt_actor, PLACES)
+    if original_actor and excerpt_actor and not (shared_subject or original_actor == excerpt_actor or named_city):
+        return False
+    return bool(shared_object)
 
 
 def connected_detail(first: str, second: str) -> bool:
@@ -420,9 +439,7 @@ def connected_detail(first: str, second: str) -> bool:
         second_subject = second[:second_action.start()].strip().casefold()
         if first_subject and first_subject == second_subject:
             return True
-    first_entities = alias_hits(first, (*ENTITIES, *PEOPLE))
-    second_entities = alias_hits(second, (*ENTITIES, *PEOPLE))
-    return bool(first_entities.keys() & second_entities.keys()) and supports_headline(first, second)
+    return False
 
 
 def join_sentences(first: str, second: str) -> str:
@@ -513,9 +530,6 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
         return resolved
     if lead_text and (tour := summarize_tour(source_title, summary, lead_text)):
         return tour
-    summary_candidates = [found for sentence in clauses(summary) if (found := candidate(sentence))]
-    if original and not summary_candidates and not lead_text:
-        return original[0]
     options = []
     hebrew = bool(HEBREW.search(title))
     title_people = alias_hits(source_title, PEOPLE)
@@ -523,6 +537,7 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
     generic_title = bool(GENERIC_TEASER.fullmatch(plain(title)) or (
         action and GENERIC_OUTCOME.fullmatch(source_title[action.end():].strip(" :"))
     ))
+    anchors = story_terms(source_title)
     for priority, source in enumerate(dict.fromkeys((summary, *lead_text, title))):
         text = str(source or "").strip()
         if BOILERPLATE.search(text):
@@ -534,7 +549,14 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                 clause, structured, facts = found
                 same_language = bool(HEBREW.search(clause)) == hebrew
                 related = supports_headline(source_title, clause)
-                if title_people and not (title_people.keys() & alias_hits(clause, PEOPLE).keys()):
+                if not same_language or not title_people.keys() <= alias_hits(clause, PEOPLE).keys():
+                    continue
+                if not generic_title and anchors and not anchors.intersection(story_terms(clause)):
+                    continue
+                if not original and not generic_title and source not in (title, summary) and len(anchors) >= 4:
+                    if len(anchors & story_terms(clause)) < 2:
+                        continue
+                if not original and not generic_title and source != title and order > 0 and not related:
                     continue
                 # Scraped pages can put an unrelated next story in an <article> block.
                 if source not in (title, summary) and not (
@@ -543,7 +565,8 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                     continue
                 if order + 1 < len(sentences) and (detail := candidate(sentences[order + 1])):
                     follow_up = detail[0]
-                    if (len(clause) + len(follow_up) + 2 <= HEADLINE_LIMIT
+                    if (len(clause) + len(follow_up) + 2 <= PREFERRED_LENGTH
+                            and bool(HEBREW.search(follow_up)) == hebrew
                             and connected_detail(clause, follow_up)
                             and (fact_values(follow_up) - fact_values(clause)
                                  or head_action(clause) != head_action(follow_up))):
@@ -556,15 +579,22 @@ def generate_factual_headline(title: str, summary: str = "", lead_text: tuple[st
                 if original:
                     if not same_language or not related_excerpt(original[0], clause):
                         continue
+                    # A date, an age or a statistic cannot justify dropping the main event.
+                    core = story_terms(original[0])
+                    if len(core & story_terms(clause)) < len(core) * .6:
+                        continue
+                    if len(clause) > max(PREFERRED_LENGTH, len(original[0])) and facts <= original[2] + 1:
+                        continue
                     equally_informative = (
                         facts == original[2] and len(clause) < len(original[0])
                         and story_terms(original[0]) <= story_terms(clause)
                     )
                     if facts <= original[2] and not equally_informative:
                         continue
-                primary = bool(original) or order == 0 or related
+                overlap = len(anchors & story_terms(clause)) / max(1, len(anchors))
                 options.append((
-                    same_language, primary, related, structured, -order, facts, -len(clause), -priority, clause,
+                    related, round(overlap * 4), order == 0, len(clause) <= PREFERRED_LENGTH,
+                    structured, min(facts, 4), -priority, -order, -len(clause), clause,
                 ))
     if options:
         return max(options)[-1]

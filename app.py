@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import html
 import logging
 import os
@@ -21,7 +23,9 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from collector import (
     NEUTRAL_FRAMING,
     OUTLET_FOCUS,
+    TELEGRAM_CHANNELS,
     content_metrics,
+    live_articles,
     framing_label,
     score_topic_framing,
     scoring_text,
@@ -59,15 +63,19 @@ CHANNELS = [
     "kikar_hashabbat",
     "shakuf",
     "the7eye",
+    *TELEGRAM_CHANNELS,
 ]
 CHANNEL_GROUPS = {
-    "All 14": CHANNELS,
+    "All sources": CHANNELS,
+    "Telegram": list(TELEGRAM_CHANNELS),
     "TV 11-15": ["kan_11", "n12", "reshet_13", "channel_14", "i24_15"],
     "Mainstream & Right/Left Dailies": ["ynet", "times_of_israel", "arutz_sheva", "israel_hayom", "davar"],
     "Economy & Watchdog": ["globes", "davar", "shakuf", "the7eye"],
     "Haredi": ["kikar_hashabbat"],
 }
 CHANNEL_LABELS = {
+    "tg_idf": "IDF · Telegram",
+    "tg_police": "Israel Police · Telegram",
     "ynet": "ynet",
     "times_of_israel": "Times of Israel",
     "arutz_sheva": "Arutz Sheva",
@@ -843,7 +851,7 @@ def render_story(members: tuple, ranked: dict, badge: str = "", *, view: str = "
                 panel.html(comparison_markup(members, topic, details, {family for family, _, _ in reasons}))
             else:
                 panel.caption(f"Comparison significance · {score}/100. Threshold · {diff_threshold}/100.")
-        if row.get("_local_only"):
+        if row.get("_local_only") and not row.get("_live"):
             panel.caption("Headline source saved on this computer.")
         if flags:
             panel.caption("Radar cues in the available excerpts")
@@ -1057,9 +1065,23 @@ if local_sync_enabled:
     except (sqlite3.Error, ValueError):
         st.sidebar.warning("The local article cache could not be read.")
 
-refreshing_feed = refresh_clicked and not local_sync_enabled
-if refreshing_feed:
+if refresh_clicked and not local_sync_enabled:
+    with st.spinner("Checking news outlets and Telegram…"):
+        snapshot = asyncio.run(live_articles())
+    latest = st.session_state.setdefault("live_sources", {})
+    for channel, items in snapshot.items():
+        if items:
+            latest[channel] = items
+    count = sum(bool(snapshot.get(channel)) for channel in selected_channels)
+    if count:
+        st.toast(f"Loaded articles from {count} of {len(selected_channels)} selected sources.")
+    else:
+        st.warning("Live sources could not be reached. Showing saved articles.")
     load_channel_items.clear(query_limit, selected_channels)
+for channel in selected_channels:
+    for item in st.session_state.get("live_sources", {}).get(channel, []):
+        live_id = hashlib.sha256(item["url"].encode()).hexdigest()
+        local_articles.append({**item, "id": f"live:{live_id}", "_local_only": True, "_live": True})
 try:
     remote_articles = load_channel_items(query_limit, selected_channels)
 except SupabaseQueryError as exc:
@@ -1069,9 +1091,6 @@ except SupabaseQueryError as exc:
         st.stop()
     remote_articles = []
     st.sidebar.warning("Supabase is unavailable. Showing the local feed.")
-else:
-    if refreshing_feed:
-        st.toast("Feed refreshed.")
 
 rows = merge_articles(remote_articles, local_articles, query_limit)
 

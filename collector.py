@@ -10,7 +10,7 @@ import sys
 import traceback
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from math import isfinite
 from typing import Any, Awaitable, Callable
@@ -900,6 +900,119 @@ async def sync_saved_articles(client: httpx.AsyncClient, results: list[ChannelRe
     await asyncio.gather(*(sync_channel(result) for result in results))
 
 
+TELEGRAM_CHANNELS = {"tg_idf": "idf_telegram", "tg_police": "israelpoliceforce"}
+
+
+async def fetch_telegram(client: httpx.AsyncClient, channel: str, handle: str) -> list[dict]:
+    url = f"https://t.me/s/{handle}"
+    response = await client.get(url)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.content, "html.parser", from_encoding="utf-8")
+    posts = []
+    now = datetime.now(timezone.utc)
+    for message in soup.select(".tgme_widget_message[data-post]"):
+        owner, _, number = message["data-post"].partition("/")
+        body = message.select_one(".tgme_widget_message_text")
+        stamp = message.select_one("time[datetime]")
+        if owner.lower() != handle or not number.isdigit() or not body or not stamp:
+            continue
+        if message.select_one(".tgme_widget_message_forwarded_from"):
+            continue
+        try:
+            published = datetime.fromisoformat(stamp["datetime"])
+        except ValueError:
+            continue
+        if not published.tzinfo or not now - timedelta(days=7) <= published <= now:
+            continue
+        for br in body.find_all("br"):
+            br.replace_with("\n")
+        text = re.sub(r"https?://\S+", "", body.get_text()).strip()
+        text = re.sub(r'^דובר צה["״]ל:\s*', "", text)
+        if not text or re.search(r"להצטרפות|הצטרפו לערוץ|תוכן ממומן", text):
+            continue
+        title = text.splitlines()[0]
+        if len(title) > 175:
+            title = re.split(r"(?<=\.)\s+", title, maxsplit=1)[0]
+        if not generate_factual_headline(title, text):
+            continue
+        posts.append({"title": title, "summary": text, "published_at": stamp["datetime"],
+                      "url": f"https://t.me/{handle}/{number}"})
+    items = normalize_many(channel, posts, url)
+
+    def relevance(item):
+        return max(item[key] for key in SCORE_KEYWORDS)
+
+    ranked = sorted(items, key=lambda item: (relevance(item), item["published_at"]), reverse=True)
+    return [item for item in ranked if relevance(item) > 0][:5]
+
+
+def source_jobs(client: httpx.AsyncClient):
+    jobs: dict[str, Callable[[], Awaitable[Any]]] = {
+        channel: (lambda channel=channel, url=url: fetch_rss(client, channel, url))
+        for channel, url in RSS_CHANNELS.items()
+    }
+    for channel in GOOGLE_NEWS_FALLBACKS:
+        jobs[channel] = lambda channel=channel: with_fallback(
+            lambda: fetch_rss(client, channel, RSS_CHANNELS[channel]),
+            lambda: fetch_rss(client, channel, GOOGLE_NEWS_FALLBACKS[channel]),
+        )
+    jobs["times_of_israel"] = lambda: with_fallback(
+        lambda: fetch_rss(client, "times_of_israel", RSS_CHANNELS["times_of_israel"]),
+        lambda: fetch_rss(
+            client,
+            "times_of_israel",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCKM3VQFIITaRegPDkLlLeKA",
+        ),
+    )
+    jobs["kan_11"] = lambda: fetch_kan(client)
+    jobs["reshet_13"] = lambda: with_fallback(
+        lambda: fetch_reshet_html(client),
+        lambda: fetch_rss(
+            client,
+            "reshet_13",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCvQmPpU20hw1Trss_CVwaew",
+        ),
+    )
+    jobs["i24_15"] = lambda: with_fallback(
+        lambda: fetch_i24_api(client),
+        lambda: fetch_rss(
+            client,
+            "i24_15",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCisowXt5wZkp2sR3rFh9lnQ",
+        ),
+    )
+
+    for channel, handle in TELEGRAM_CHANNELS.items():
+        jobs[channel] = lambda channel=channel, handle=handle: fetch_telegram(client, channel, handle)
+    return jobs
+
+
+async def live_articles() -> dict[str, list[dict]]:
+    """Fetch a bounded, read-only snapshot without starting the database writer."""
+    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=5) as client:
+        slots = asyncio.Semaphore(LEAD_CONCURRENCY)
+
+        async def read(channel, fetch):
+            try:
+                result = await asyncio.wait_for(fetch(), timeout=9)
+                items = result[0] if isinstance(result, tuple) else result
+            except Exception as exc:
+                print(f"Live refresh {channel}: {type(exc).__name__}")
+                return channel, []
+            # Give the newest teasers a chance to resolve, keeping the feed on timeout.
+            if channel not in TELEGRAM_CHANNELS:
+                teasers = [item for item in items[:8] if not generate_factual_headline(
+                    item["title"], item["summary"]
+                )][:2]
+                try:
+                    await asyncio.wait_for(enrich_items(client, teasers, slots), timeout=3)
+                except (TimeoutError, httpx.HTTPError, ValueError):
+                    pass
+            return channel, items
+
+        return dict(await asyncio.gather(*(read(key, job) for key, job in source_jobs(client).items())))
+
+
 async def main() -> int:
     try:
         config = supabase_config()
@@ -915,41 +1028,7 @@ async def main() -> int:
     async with httpx.AsyncClient(
         headers=DEFAULT_HEADERS, follow_redirects=True, timeout=timeout, limits=limits
     ) as client:
-        jobs: dict[str, Callable[[], Awaitable[Any]]] = {
-            channel: (lambda channel=channel, url=url: fetch_rss(client, channel, url))
-            for channel, url in RSS_CHANNELS.items()
-        }
-        for channel in GOOGLE_NEWS_FALLBACKS:
-            jobs[channel] = lambda channel=channel: with_fallback(
-                lambda: fetch_rss(client, channel, RSS_CHANNELS[channel]),
-                lambda: fetch_rss(client, channel, GOOGLE_NEWS_FALLBACKS[channel]),
-            )
-        jobs["times_of_israel"] = lambda: with_fallback(
-            lambda: fetch_rss(client, "times_of_israel", RSS_CHANNELS["times_of_israel"]),
-            lambda: fetch_rss(
-                client,
-                "times_of_israel",
-                "https://www.youtube.com/feeds/videos.xml?channel_id=UCKM3VQFIITaRegPDkLlLeKA",
-            ),
-        )
-        jobs["kan_11"] = lambda: fetch_kan(client)
-        jobs["reshet_13"] = lambda: with_fallback(
-            lambda: fetch_reshet_html(client),
-            lambda: fetch_rss(
-                client,
-                "reshet_13",
-                "https://www.youtube.com/feeds/videos.xml?channel_id=UCvQmPpU20hw1Trss_CVwaew",
-            ),
-        )
-        jobs["i24_15"] = lambda: with_fallback(
-            lambda: fetch_i24_api(client),
-            lambda: fetch_rss(
-                client,
-                "i24_15",
-                "https://www.youtube.com/feeds/videos.xml?channel_id=UCisowXt5wZkp2sR3rFh9lnQ",
-            ),
-        )
-
+        jobs = source_jobs(client)
         lead_slots = asyncio.Semaphore(LEAD_CONCURRENCY)
         results = await asyncio.gather(
             *(process_channel(channel, fetcher, client, lead_slots) for channel, fetcher in jobs.items())
